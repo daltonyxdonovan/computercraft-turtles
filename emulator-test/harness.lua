@@ -1,6 +1,6 @@
 -- harness.lua: run a turtle program unchanged, with an instrumented turtle API.
--- usage: craftos-mcp run emulator-test/harness.lua <cycles> [program.lua]
-local cycles_arg, program = ...
+-- usage: craftos-mcp run emulator-test/harness.lua <cycles> [program.lua] [x,z,facing]
+local cycles_arg, program, start_arg = ...
 local CYCLES = tonumber(cycles_arg) or 1
 program = program or "farmer.lua"
 local DX = {[0] = 1, [1] = 0, [2] = -1, [3] = 0}
@@ -27,7 +27,20 @@ local function bump(t, key) t[key] = (t[key] or 0) + 1 end
 
 -- a cycle ends when the turtle is back on the start cell, facing the way it
 -- started (programs that sleep at the end of a cycle are caught as well, below)
+local FACING = {east = 0, south = 1, west = 2, north = 3}
 local START = {x = 0, z = 0, facing = 0}
+if start_arg then
+    local sx, sz, sf = start_arg:match("^(%-?%d+),(%-?%d+),(%a+)$")
+    if sx and FACING[sf] then
+        START = {x = tonumber(sx), z = tonumber(sz), facing = FACING[sf]}
+    else
+        print("harness: bad start pose '" .. start_arg .. "', using 0,0,east")
+    end
+end
+-- the tracked pose starts where the turtle is parked, or every reading is
+-- rotated by whatever direction it happens to be facing
+x, z, f = START.x, START.z, START.facing
+
 local armed = false
 local on_move   -- defined with endCycle, further down
 

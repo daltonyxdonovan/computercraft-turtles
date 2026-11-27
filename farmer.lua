@@ -1,25 +1,37 @@
 -- wheat farm turtle: 11 columns x 4 rows (10 crops + the turn cell per row)
 --
--- Park the turtle on the field's first cell, facing along the first row (the
--- direction it drives before its first turn), with:
+-- Park the turtle at the BASE, facing south, with:
 --   * a tool equipped (hoe/pickaxe), or digDown() fails with "No tool to dig with"
 --   * seeds in slot 1
---   * at the base: a deposit chest one block BEHIND the turtle and a fuel
---     (coal) chest one block to its LEFT, in the pose it holds at base
+--   * a deposit chest one block BEHIND it and a fuel (coal) chest one block to
+--     its LEFT, in the pose it holds at the base
+--
+-- A cycle is: empty the inventory at the base, drive out, farm, drive back.
+-- Emptying first means a full turtle drains itself instead of spilling its
+-- harvest, and the deposit chest is checked before anything is dropped, so a
+-- missing chest is an error rather than items on the floor.
 --
 -- Measured cost: 76 moves per pass, i.e. ~76 fuel. Digging and placing are free.
 -- The original 3x3 sweep cost 16 moves per cell (704 fuel a pass) for nothing:
 -- CC:Tweaked already puts a dug block's drops into the turtle's inventory.
+--
+-- Seeds are the one thing that grows without bound: a pass plants 44 and
+-- harvests more than that, so SEED_RESERVE is kept and the surplus goes in the
+-- chest. A turtle whose 16 slots fill up has nowhere to put a harvest, and
+-- CC:Tweaked throws those drops on the ground.
 
 local CFG = {
     row_len      = 10,   -- crops per row; the turn cell adds one more column
     rows         = 4,
-    seed_slot    = 1,    -- seeds live here and are never deposited
+    seed_slot    = 1,    -- seeds are left here after a deposit
+    seed_reserve = nil,  -- seeds kept for the next pass; default is one pass + 16
     fuel_target  = 1000, -- top the tank up to this at the base
     rest_secs    = 30,   -- wait for growth before the next pass
     max_wait     = 60,   -- longest wait for a ripe crop at the start cell
     wait_for_ripe = true,
 }
+
+local SEED_RESERVE = CFG.seed_reserve or (CFG.row_len * CFG.rows + 16)
 
 local function fail(msg) error(msg, 0) end
 
@@ -86,11 +98,80 @@ local function tend()
 end
 
 
+-- is there anywhere for a harvest to go? CC:Tweaked throws the drops of a dug
+-- block behind the turtle when they do not fit, which is where "drops
+-- everywhere" comes from.
+local function room_for_crop()
+    for slot = 1, 16 do
+        local d = turtle.getItemDetail(slot)
+        if not d then return true end
+        if d.count < 64 and (d.name == "minecraft:wheat" or d.name == "minecraft:wheat_seeds") then
+            return true
+        end
+    end
+    return false
+end
+
+-- blocks a turtle can drop into. In game a chest reports the generic
+-- "inventory" peripheral type, but some emulators report the block name, so
+-- accept either and look at the block as a last resort.
+local CONTAINERS = {
+    ["minecraft:chest"] = true,
+    ["minecraft:trapped_chest"] = true,
+    ["minecraft:barrel"] = true,
+    ["minecraft:hopper"] = true,
+    ["minecraft:dispenser"] = true,
+    ["minecraft:dropper"] = true,
+    ["minecraft:furnace"] = true,
+    ["minecraft:blast_furnace"] = true,
+    ["minecraft:smoker"] = true,
+    ["minecraft:brewing_stand"] = true,
+    ["minecraft:shulker_box"] = true,
+}
+
+local function is_container(name)
+    if type(name) ~= "string" then return false end
+    if name == "inventory" then return true end
+    if CONTAINERS[name] then return true end
+    return name:find("shulker_box$") ~= nil
+end
+
+-- what the turtle is facing, as either a peripheral type or a block name
+local function front_block()
+    local kind = peripheral.getType("front")
+    if kind == "inventory" then return "inventory" end
+    local has, data = turtle.inspect()
+    if has and type(data) == "table" then return data.name end
+    return kind
+end
+
+-- drop() with no container in front throws the items into the world instead of
+-- failing, so check what is in front before emptying anything into it
+local function need_container(what)
+    local seen = front_block()
+    if is_container(seen) then return end
+    fail("no " .. what .. " chest in front (found " .. tostring(seen) ..
+        ") - is the turtle parked in the right spot?")
+end
+
+local function drop_stack(count)
+    local tries = 0
+    while not turtle.drop(count) do
+        tries = tries + 1
+        if tries > 24 then fail("deposit chest is full") end
+        print("deposit chest full, waiting")
+        os.sleep(5)
+    end
+end
+
 -- one serpentine pass over the field: starts on the field's first cell facing
 -- along row 1, ends one block past the last row's turn cell, same heading.
 local function farm_pass()
     local row_east = true
-    for _ = 1, CFG.rows do
+    for row = 1, CFG.rows do
+        if not room_for_crop() then
+            fail("inventory full before row " .. row .. " - is the deposit chest full?")
+        end
         for _ = 1, CFG.row_len do
             tend()
             fwd(1)
@@ -114,21 +195,39 @@ local function to_base()
     turtle.turnLeft()                        -- face south
 end
 
--- drops everything except seeds into the chest in front
+-- empties the harvest into the chest in front, keeping enough seeds for a pass
 local function deposit()
+    need_container("deposit")
+
+    -- everything that is not a seed goes in the chest
     for slot = 1, 16 do
         local d = turtle.getItemDetail(slot)
-        if slot ~= CFG.seed_slot and d and d.name ~= "minecraft:wheat_seeds" then
+        if d and d.name ~= "minecraft:wheat_seeds" then
             turtle.select(slot)
-            local tries = 0
-            while not turtle.drop() do
-                tries = tries + 1
-                if tries > 24 then fail("deposit chest is full (slot " .. slot .. ")") end
-                print("deposit chest full, waiting")
-                os.sleep(5)
-            end
+            drop_stack(d.count)
         end
     end
+
+    -- then the seeds beyond what the next pass will plant. Without this the
+    -- seeds a farm keeps making fill every slot, and the harvest has nowhere to
+    -- go: CC:Tweaked then drops it on the ground behind the turtle.
+    local seeds = 0
+    for slot = 1, 16 do
+        local d = turtle.getItemDetail(slot)
+        if d and d.name == "minecraft:wheat_seeds" then seeds = seeds + d.count end
+    end
+    local surplus = seeds - SEED_RESERVE
+    for slot = 16, 1, -1 do
+        if surplus <= 0 then break end
+        local d = turtle.getItemDetail(slot)
+        if d and d.name == "minecraft:wheat_seeds" then
+            local n = math.min(surplus, d.count)
+            turtle.select(slot)
+            drop_stack(n)
+            surplus = surplus - n
+        end
+    end
+
     turtle.select(CFG.seed_slot)
 end
 
@@ -136,6 +235,7 @@ end
 local function refuel()
     local target = math.min(CFG.fuel_target, fuel_limit())
     if fuel_level() >= target then return end
+    need_container("fuel")            -- suck() would come back empty at best
 
     -- refuel() and suck() both act on the SELECTED slot: pick an empty one and
     -- select it before sucking, or the coal lands elsewhere and refuel() reads
@@ -204,9 +304,9 @@ local function wait_for_ripe(max_secs)
 end
 
 while true do
+    unload_and_refuel()          -- parked at the base: empty out, then refuel
+    to_start()                   -- field's first cell, facing row 1
+    wait_for_ripe(CFG.max_wait)  -- the first cell ripens first
     farm_pass()
-    to_base()
-    unload_and_refuel()
-    to_start()
-    wait_for_ripe(CFG.max_wait)
+    to_base()                    -- back to the base, facing south
 end

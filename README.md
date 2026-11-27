@@ -38,15 +38,17 @@ terminal it says whether the file was installed, updated or already current.
 
 ## Setup
 
-Park the turtle on the field's **first cell**, facing along the **first row**
-(the direction it drives before its first turn), with:
+Park the turtle at the **base**, **facing south** - the same spot and heading
+it returns to at the end of every cycle - with:
 
 * a tool equipped on a side: a hoe or a pickaxe. Without a tool
   `turtle.digDown()` fails with `No tool to dig with` and nothing is ever
   harvested.
 * seeds in slot 1.
-* at the base: the **deposit chest** one block behind the turtle and the
-  **coal chest** one block to its left, in the pose it holds at the base.
+* the **deposit chest** one block behind the turtle and the **coal chest** one
+  block to its left. The script checks the deposit chest before it drops
+  anything, so a wrong parking spot is an error rather than a pile of wheat on
+  the ground.
 * farmland 11 wide x 4 deep (10 crops per row plus the turn cell), with water so
   it does not dry out into dirt. If a cell is not farmland the plant simply
   fails and that cell stays empty.
@@ -61,7 +63,8 @@ Tuning is at the top of the file:
 local CFG = {
     row_len       = 10,   -- crops per row; the turn cell adds one more column
     rows          = 4,
-    seed_slot     = 1,    -- seeds live here and are never deposited
+    seed_slot     = 1,    -- seeds are left here after a deposit
+    seed_reserve  = nil,  -- seeds kept for the next pass; default one pass + 16
     fuel_target   = 1000, -- top the tank up to this at the base
     rest_secs     = 30,   -- wait for growth before the next pass
     max_wait      = 60,   -- longest wait for a ripe crop at the start cell
@@ -71,10 +74,11 @@ local CFG = {
 
 ## How it works
 
-One cycle is: `farm_pass()` -> `to_base()` -> `unload_and_refuel()` ->
-`to_start()` -> wait for the start cell to ripen. Every leg ends on the exact
+One cycle is: `unload_and_refuel()` at the base -> `to_start()` -> wait for the
+first cell to ripen -> `farm_pass()` -> `to_base()`. Every leg ends on the exact
 pose the next one expects, so a pass always starts on the same cell facing the
-same way.
+same way, and the turtle empties itself *before* it farms rather than halfway
+through.
 
 * `tend()` looks down: if the crop is ripe it digs it, then plants a seed if the
   cell is empty. Ripeness is looked up per crop in `MAX_AGE` (wheat, carrots and
@@ -82,8 +86,12 @@ same way.
 * Digging needs no follow-up collection. CC:Tweaked routes a broken block's
   drops straight into the turtle's inventory; only overflow, when the inventory
   is full, is thrown behind the turtle.
-* `deposit()` empties every slot except seeds and retries while the chest is
-  full, so a full chest cannot quietly fill the turtle up.
+* `deposit()` empties the crop into the chest and drops the seeds beyond
+  `SEED_RESERVE` (one pass plus a margin, 60 by default). A pass plants 44 seeds
+  and a harvest returns roughly twice that, so the surplus has to leave or the
+  16 slots fill with seeds and every harvest after that lands on the ground. It
+  retries while the chest is full, so a full chest cannot quietly fill the
+  turtle up.
 * `refuel()` picks an empty slot, selects it, sucks coal into it and burns one
   item at a time until it reaches `fuel_target`. `suck()` and `refuel()` both act
   on the *selected* slot, so the selection matters. Leftover coal is dropped back
@@ -111,6 +119,12 @@ Kept in the repo so the history is visible. The first version:
    into the wheat chest.
 4. spent 16 moves per cell on a 3x3 sweep after digging, to collect drops that
    were already in the inventory: 704 of the 762 fuel per pass.
+5. never deposited surplus seeds, so they filled all 16 slots over time and
+   every harvest after that was thrown on the ground (CC:Tweaked drops what does
+   not fit behind the turtle). Measured before the fix: 44 crops dug, 0 wheat
+   held, nothing deposited. `farmer.lua` now keeps `SEED_RESERVE` seeds and puts
+   the rest in the chest, empties the inventory before it farms, and refuses to
+   run if the chest it is about to drop into is not there.
 
 Smaller issues in the first version: `age == 7` only suits wheat/carrots/potatoes,
 the field is really 11 x 4 rather than 10 x 4, planting was done twice per turn
@@ -121,13 +135,13 @@ pattern without a word.
 ## Emulator check
 
 The `emulator-test/` folder has a world file (11 x 4 ripe wheat, farmland, both
-chests, hoe equipped) and a harness that runs a program unchanged and counts what
-the turtle actually did. It stops when the turtle is back on its start cell
-facing the way it started, so pass the number of cycles you want as the first
-argument. With [craftos-mcp](https://github.com/Akkiruk/craftos-mcp):
+chests, hoe equipped, turtle parked at the base) and a harness that runs a
+program unchanged and counts what the turtle actually did. It stops when the
+turtle is back on its start pose, so pass the number of cycles and the pose it is
+parked in. With [craftos-mcp](https://github.com/Akkiruk/craftos-mcp):
 
 ```bash
-craftos-mcp run emulator-test/harness.lua 1 farmer.lua \
+craftos-mcp run emulator-test/harness.lua 1 farmer.lua 4,-6,south \
     --world emulator-test/world-farm.json --dir . --monitor top:8x6 \
     --timeout 60 --timescale 20
 ```
@@ -137,16 +151,23 @@ counts, refuels, and both chests' contents. One pass of `farmer.lua` should
 report:
 
 ```
-c1 at (0,0) facing east  fuel 1924 moves 76
+c1 at (4,-6) facing south fuel 1924 moves 76
    dig ok 44 fail 0 | plant ok 44 fail 0 | suckDown 0 calls 0 ok
-   drop ok 1 fail 0 | suck ok 0 fail 0 | inv wheat 0 seeds 141
-   distinct cells dug 44 | expected wheat 44, wheat held 0
+   drop ok 1 fail 0 | suck ok 0 fail 0 | inv wheat 44 seeds 130
+   distinct cells dug 44 | expected wheat 44, wheat held 44
+c2 at (4,-6) facing south fuel 1848 moves 76
+   dig ok 0 fail 0 | plant ok 0 fail 0 | suckDown 0 calls 0 ok
+   drop ok 4 fail 0 | suck ok 0 fail 0 | inv wheat 0 seeds 56
+   distinct cells dug 0 | expected wheat 0, wheat held 0
 ```
 
-76 moves and 76 fuel for the whole pass, 44 crops harvested and replanted, and no
-wheat left in the inventory after the deposit. The first version never returns to
-its start cell, so the harness runs it to the timeout instead of drawing a
-report; watch its live state in that case:
+76 moves and 76 fuel per pass, 44 crops harvested and replanted, and every
+harvested wheat accounted for: held at the end of the pass that dug it, gone
+from the inventory after the next deposit (cycle 2 here digs nothing because the
+emulator does not regrow crops). The seed counts move around between runs, since
+a harvest returns 0 to 3 of them. The first version never returns to its start
+cell, so the harness runs it to the timeout instead of drawing a report; watch
+its live state in that case:
 
 ```bash
 craftos-mcp run old/farmer-v1.lua --world emulator-test/world-farm.json --dir . --timeout 60 --timescale 20
