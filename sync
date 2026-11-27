@@ -1,10 +1,19 @@
--- sync: install or update a file from the turtles repo
+-- sync: install or update any file from the turtles repo
 --
 --   wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/main/sync
 --
---   sync farmer          replace ./farmer.lua with the repo's farmer.lua
---   sync farmer startup  install it as ./startup instead
---   sync                 list what the repo has
+--   sync <file> [local name]
+--
+-- <file> is the path in the repo, with or without its .lua extension, and may
+-- sit in a subfolder. The optional second argument is the name to save it as,
+-- so a program can be installed under a different name:
+--
+--   sync farmer            -> ./farmer.lua
+--   sync farmer startup    -> ./startup
+--   sync old/farmer-v1     -> ./farmer-v1.lua
+--   sync README.md         -> ./README.md
+--   sync sync              -> ./sync       (this tool, updating itself)
+--   sync                   -> list what the repo has
 --
 -- The download goes to a temp file first and only replaces the old one once it
 -- has arrived whole and parses, so a failed sync never leaves you with no
@@ -65,27 +74,19 @@ local function slurp(path)
     return body
 end
 
-local function syncOne(name, as)
-    local path = name:match("%.lua$") and name or (name .. ".lua")
-    local target = as or fs.getName(path)
+-- "farmer" may mean farmer.lua; "README.md" or "sync" mean exactly that
+local function candidates(name)
+    if name:match("%.[%w]+$") then return { name } end
+    return { name .. ".lua", name }
+end
 
+-- put the body in place under `target`, keeping the old file until it is safe
+local function install(path, body, target)
     write("  ")
     info(path)
     write(" -> ")
     info(target)
     write(" ... ")
-
-    local body, err, code = fetch(RAW .. path)
-    if not body then
-        if code == 404 then
-            bad("not in the repo\n")
-            faint("    run 'sync' on its own to see what is there\n")
-        else
-            bad("failed\n")
-            faint("    " .. tostring(err) .. "\n")
-        end
-        return false
-    end
 
     local tmp = ".sync-tmp"
     local handle = fs.open(tmp, "w")
@@ -122,6 +123,25 @@ local function syncOne(name, as)
     return true
 end
 
+local function syncOne(name, as)
+    local tried = {}
+    for _, path in ipairs(candidates(name)) do
+        tried[#tried + 1] = path
+        local body, err, code = fetch(RAW .. path)
+        if body then
+            return install(path, body, as or fs.getName(path))
+        elseif code ~= 404 then
+            write("  ")
+            bad(path .. ": " .. tostring(err) .. "\n")
+            return false
+        end
+    end
+    write("  ")
+    bad(table.concat(tried, ", ") .. ": not in the repo\n")
+    faint("    run 'sync' on its own to see what is there\n")
+    return false
+end
+
 local function listRepo()
     info("repo ")
     print(OWNER .. "/" .. REPO)
@@ -140,25 +160,25 @@ local function listRepo()
         faint("  GitHub says: " .. tostring(data.message) .. "\n")
         return
     end
-    local names, dirs = {}, {}
+    local files, dirs = {}, {}
     for _, entry in ipairs(data) do
         if type(entry) == "table" and type(entry.name) == "string" then
             if entry.type == "dir" then
                 dirs[#dirs + 1] = entry.name
-            elseif entry.name:match("%.lua$") then
-                names[#names + 1] = (entry.name:gsub("%.lua$", ""))
+            else
+                files[#files + 1] = entry.name
             end
         end
     end
-    table.sort(names)
+    table.sort(files)
     table.sort(dirs)
-    if #names == 0 then
-        faint("  no .lua files in the repo root\n")
+    if #files == 0 then
+        faint("  nothing in the repo root\n")
     else
         print("")
-        for _, name in ipairs(names) do
+        for _, file in ipairs(files) do
             write("  sync ")
-            info(name)
+            info(file)
             print("")
         end
     end
@@ -169,27 +189,35 @@ local function listRepo()
     end
 end
 
+local function usage()
+    print("sync: install or update a file from " .. OWNER .. "/" .. REPO)
+    print("")
+    print("usage: sync <file> [local name]")
+    print("  <file> is a path in the repo, with or without .lua")
+    print("  [local name] saves it under a different name")
+    print("")
+    print("  sync farmer            -> ./farmer.lua")
+    print("  sync farmer startup    -> ./startup")
+    print("  sync old/farmer-v1     -> ./farmer-v1.lua")
+    print("  sync README.md         -> ./README.md")
+    print("  sync sync              -> ./sync")
+end
+
 local args = { ... }
 local name, as = args[1], args[2]
 
-if name == "help" or name == "-h" or name == "--help" then
-    print("usage: sync <name> [local name]")
-    print("  sync farmer          fetch farmer.lua, replace ./farmer.lua")
-    print("  sync farmer startup  fetch farmer.lua, install it as ./startup")
-    print("  sync                 list what the repo has")
-    return
-end
-
 if name == nil then
-    print("sync: install or update a file from " .. OWNER .. "/" .. REPO)
-    print("")
-    print("usage: sync <name> [local name]")
-    print("  sync farmer          fetch farmer.lua, replace ./farmer.lua")
-    print("  sync farmer startup  fetch farmer.lua, install it as ./startup")
+    usage()
     print("")
     listRepo()
     return
 end
 
+if name == "help" or name == "-h" or name == "--help" then
+    usage()
+    return
+end
+
 print("")
 syncOne(name, as)
+

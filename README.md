@@ -15,10 +15,12 @@ wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/mai
 After that, `sync` keeps itself and everything else current:
 
 ```lua
-sync farmer            -- download farmer.lua over the local copy
-farmer                 -- run it
-sync farmer startup    -- same file, installed as startup so it runs on boot
-sync                   -- list everything in the repo
+sync <file> [local name]   -- any file in the repo, with or without .lua
+sync farmer                -- ./farmer.lua
+sync farmer startup        -- the same file, installed as startup so it runs on boot
+sync old/farmer-v1         -- ./farmer-v1.lua
+sync sync                  -- update the updater itself
+sync                       -- list everything in the repo
 ```
 
 `sync` downloads to a temp file and only replaces the old one once it has arrived
@@ -30,7 +32,7 @@ terminal it says whether the file was installed, updated or already current.
 | File                 | What it is                                                     |
 | -------------------- | -------------------------------------------------------------- |
 | `farmer.lua`         | The wheat farm turtle. This is the one to sync.                |
-| `sync`               | Installer/updater: `sync <name> [local name]`.                 |
+|  Installer/updater: `sync <file> [local name]`.                 | Installer/updater: `sync <name> [local name]`.                 |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
 
