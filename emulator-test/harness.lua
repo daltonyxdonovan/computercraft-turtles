@@ -2,7 +2,7 @@
 -- usage: craftos-mcp run emulator-test/harness.lua <cycles> [program.lua]
 local cycles_arg, program = ...
 local CYCLES = tonumber(cycles_arg) or 1
-program = program or "farmer-v2.lua"
+program = program or "farmer.lua"
 local DX = {[0] = 1, [1] = 0, [2] = -1, [3] = 0}
 local DZ = {[0] = 0, [1] = 1, [2] = 0, [3] = -1}
 local FACE = {"east", "south", "west", "north"}

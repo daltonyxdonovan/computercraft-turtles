@@ -1,0 +1,195 @@
+-- sync: install or update a file from the turtles repo
+--
+--   wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/main/sync
+--
+--   sync farmer          replace ./farmer.lua with the repo's farmer.lua
+--   sync farmer startup  install it as ./startup instead
+--   sync                 list what the repo has
+--
+-- The download goes to a temp file first and only replaces the old one once it
+-- has arrived whole and parses, so a failed sync never leaves you with no
+-- program at all.
+
+local OWNER = "daltonyxdonovan"
+local REPO = "computercraft-turtles"
+local BRANCH = "main"
+local RAW = "https://raw.githubusercontent.com/" .. OWNER .. "/" .. REPO .. "/" .. BRANCH .. "/"
+local API = "https://api.github.com/repos/" .. OWNER .. "/" .. REPO .. "/contents/"
+
+local is_colour = term.isColour or term.isColor
+local set_colour = term.setTextColour or term.setTextColor
+local get_colour = term.getTextColour or term.getTextColor
+local GREY = colors.gray or colors.grey
+
+local function paint(colour, text)
+    if colour and is_colour and is_colour() then
+        local old = get_colour()
+        set_colour(colour)
+        write(text)
+        set_colour(old or colors.white)
+    else
+        write(text)
+    end
+end
+local function ok(t) paint(colors.lime, t) end
+local function bad(t) paint(colors.red, t) end
+local function info(t) paint(colors.lightBlue, t) end
+local function faint(t) paint(GREY, t) end
+
+local function size(n)
+    if n == nil then return "0 B" end
+    if n < 1024 then return n .. " B" end
+    return ("%.1f KB"):format(n / 1024)
+end
+
+-- returns body, error message, http status code
+local function fetch(url, headers)
+    if not http then return nil, "the http API is off on this server" end
+    local res, err, response = http.get(url, headers)
+    if not res then
+        local code
+        if response and response.getResponseCode then code = response.getResponseCode() end
+        return nil, err or "request failed", code
+    end
+    local body = res.readAll()
+    res.close()
+    if not body or #body == 0 then return nil, "empty response" end
+    return body
+end
+
+local function slurp(path)
+    if not fs.exists(path) or fs.isDir(path) then return nil end
+    local handle = fs.open(path, "r")
+    local body = handle.readAll()
+    handle.close()
+    return body
+end
+
+local function syncOne(name, as)
+    local path = name:match("%.lua$") and name or (name .. ".lua")
+    local target = as or fs.getName(path)
+
+    write("  ")
+    info(path)
+    write(" -> ")
+    info(target)
+    write(" ... ")
+
+    local body, err, code = fetch(RAW .. path)
+    if not body then
+        if code == 404 then
+            bad("not in the repo\n")
+            faint("    run 'sync' on its own to see what is there\n")
+        else
+            bad("failed\n")
+            faint("    " .. tostring(err) .. "\n")
+        end
+        return false
+    end
+
+    local tmp = ".sync-tmp"
+    local handle = fs.open(tmp, "w")
+    handle.write(body)
+    handle.close()
+
+    if target:match("%.lua$") then
+        local chunk, why = loadfile(tmp)
+        if not chunk then
+            fs.delete(tmp)
+            bad("failed\n")
+            faint("    the download is not valid Lua (" .. tostring(why) .. "), keeping the old file\n")
+            return false
+        end
+    end
+
+    local old = slurp(target)
+    if old == body then
+        fs.delete(tmp)
+        ok("already up to date")
+        faint(" (" .. size(#body) .. ")\n")
+        return true
+    end
+
+    fs.delete(target)
+    fs.move(tmp, target)
+    if old then
+        ok("updated")
+        faint(" (" .. size(#old) .. " -> " .. size(#body) .. ")\n")
+    else
+        ok("installed")
+        faint(" (" .. size(#body) .. ")\n")
+    end
+    return true
+end
+
+local function listRepo()
+    info("repo ")
+    print(OWNER .. "/" .. REPO)
+    local body, err = fetch(API, { ["User-Agent"] = "cc-sync" })
+    if not body then
+        bad("  could not list the files: " .. tostring(err) .. "\n")
+        faint("  browse https://github.com/" .. OWNER .. "/" .. REPO .. "\n")
+        return
+    end
+    local parsed, data = pcall(textutils.unserialiseJSON, body)
+    if not parsed or type(data) ~= "table" then
+        faint("  could not read the listing, browse https://github.com/" .. OWNER .. "/" .. REPO .. "\n")
+        return
+    end
+    if data.message then
+        faint("  GitHub says: " .. tostring(data.message) .. "\n")
+        return
+    end
+    local names, dirs = {}, {}
+    for _, entry in ipairs(data) do
+        if type(entry) == "table" and type(entry.name) == "string" then
+            if entry.type == "dir" then
+                dirs[#dirs + 1] = entry.name
+            elseif entry.name:match("%.lua$") then
+                names[#names + 1] = (entry.name:gsub("%.lua$", ""))
+            end
+        end
+    end
+    table.sort(names)
+    table.sort(dirs)
+    if #names == 0 then
+        faint("  no .lua files in the repo root\n")
+    else
+        print("")
+        for _, name in ipairs(names) do
+            write("  sync ")
+            info(name)
+            print("")
+        end
+    end
+    for _, dir in ipairs(dirs) do
+        write("  sync ")
+        info(dir .. "/<name>")
+        print("")
+    end
+end
+
+local args = { ... }
+local name, as = args[1], args[2]
+
+if name == "help" or name == "-h" or name == "--help" then
+    print("usage: sync <name> [local name]")
+    print("  sync farmer          fetch farmer.lua, replace ./farmer.lua")
+    print("  sync farmer startup  fetch farmer.lua, install it as ./startup")
+    print("  sync                 list what the repo has")
+    return
+end
+
+if name == nil then
+    print("sync: install or update a file from " .. OWNER .. "/" .. REPO)
+    print("")
+    print("usage: sync <name> [local name]")
+    print("  sync farmer          fetch farmer.lua, replace ./farmer.lua")
+    print("  sync farmer startup  fetch farmer.lua, install it as ./startup")
+    print("")
+    listRepo()
+    return
+end
+
+print("")
+syncOne(name, as)

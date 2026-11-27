@@ -4,28 +4,35 @@ CC:Tweaked turtle programs for Minecraft. Right now: one wheat farm turtle for a
 11 x 4 field that harvests, replants, deposits the crop into one chest and refuels
 from another.
 
-## Install on a turtle
+## Install on a computer or turtle
 
-In the turtle's shell (the server must have the `http` API enabled):
-
-```lua
-wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/main/farmer-v2.lua farmer.lua
-farmer
-```
-
-To have it start by itself every time the turtle boots, fetch it as `startup`
-instead:
+Grab the updater once (the server must have the `http` API enabled):
 
 ```lua
-wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/main/farmer-v2.lua startup
+wget https://raw.githubusercontent.com/daltonyxdonovan/computercraft-turtles/main/sync
 ```
 
-## The programs
+After that, `sync` keeps itself and everything else current:
 
-| File           | What it is                                                              |
-| -------------- | ----------------------------------------------------------------------- |
-| `farmer-v2.lua` | The working version. Use this one.                                     |
-| `farmer.lua`    | First version, kept for reference. Has the bugs listed below.          |
+```lua
+sync farmer            -- download farmer.lua over the local copy
+farmer                 -- run it
+sync farmer startup    -- same file, installed as startup so it runs on boot
+sync                   -- list everything in the repo
+```
+
+`sync` downloads to a temp file and only replaces the old one once it has arrived
+whole and parses, so a failed download leaves the working copy alone. On a colour
+terminal it says whether the file was installed, updated or already current.
+
+## What's here
+
+| File                 | What it is                                                     |
+| -------------------- | -------------------------------------------------------------- |
+| `farmer.lua`         | The wheat farm turtle. This is the one to sync.                |
+| `sync`               | Installer/updater: `sync <name> [local name]`.                 |
+| `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
+| `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
 
 ## Setup
 
@@ -85,7 +92,7 @@ same way.
 Costs, measured in the emulator: **76 moves per pass (~76 fuel)**. Digging and
 placing are free.
 
-## What was wrong with `farmer.lua`
+## What was wrong with the first version
 
 Kept in the repo so the history is visible. The first version:
 
@@ -118,13 +125,13 @@ facing the way it started, so pass the number of cycles you want as the first
 argument. With [craftos-mcp](https://github.com/Akkiruk/craftos-mcp):
 
 ```bash
-craftos-mcp run emulator-test/harness.lua 1 farmer-v2.lua \
+craftos-mcp run emulator-test/harness.lua 1 farmer.lua \
     --world emulator-test/world-farm.json --dir . --monitor top:8x6 \
     --timeout 60 --timescale 20
 ```
 
 The report is drawn on the monitor: pose per cycle, fuel, dig/plant/deposit
-counts, refuels, and both chests' contents. One pass of `farmer-v2.lua` should
+counts, refuels, and both chests' contents. One pass of `farmer.lua` should
 report:
 
 ```
@@ -140,5 +147,5 @@ its start cell, so the harness runs it to the timeout instead of drawing a
 report; watch its live state in that case:
 
 ```bash
-craftos-mcp run farmer.lua --world emulator-test/world-farm.json --dir . --timeout 60 --timescale 20
+craftos-mcp run old/farmer-v1.lua --world emulator-test/world-farm.json --dir . --timeout 60 --timescale 20
 ```
