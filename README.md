@@ -32,7 +32,7 @@ terminal it says whether the file was installed, updated or already current.
 | File                 | What it is                                                     |
 | -------------------- | -------------------------------------------------------------- |
 | `farmer.lua`         | The wheat farm turtle. This is the one to sync.                |
-|  Installer/updater: `sync <file> [local name]`.                 | Installer/updater: `sync <name> [local name]`.                 |
+| `sync`               | Installer/updater: `sync <file> [local name]`.                 |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
 
