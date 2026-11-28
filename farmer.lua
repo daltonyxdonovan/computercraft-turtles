@@ -24,7 +24,7 @@ local CFG = {
     seed_slot     = 1,    -- seeds are left here after a dump
     seed_reserve  = nil,  -- seeds kept for the next pass; default one pass + 16
     fuel_target   = 1000, -- top the tank up to this at home
-    max_wait      = 60,   -- longest wait for the start cell to ripen
+    max_wait      = 1800, -- longest wait for the start cell to ripen (wheat takes minutes)
     wait_for_ripe = true,
 }
 
@@ -69,9 +69,15 @@ local MAX_AGE = {
     ["minecraft:nether_wart"] = 3,
 }
 
+local function crop_max_age(data)
+    return data and data.name and MAX_AGE[data.name]
+end
+
 local function is_ripe(data)
-    local max = data and data.name and MAX_AGE[data.name]
-    return max ~= nil and data.state ~= nil and data.state.age == max
+    local max = crop_max_age(data)
+    if not max then return false end
+    local age = data.state and tonumber(data.state.age)   -- some versions hand back a string
+    return age ~= nil and age >= max
 end
 
 local function select_seeds()
@@ -85,18 +91,58 @@ local function select_seeds()
     return false
 end
 
+local stats = { cut = 0, plant = 0, growing = 0, loose = 0 }
+
+-- step into the four cells around this one, picking up anything lying in them
+local function sweep_neighbours()
+    for _, way in ipairs({"left", "right"}) do
+        if way == "left" then turtle.turnLeft() else turtle.turnRight() end
+        if turtle.forward() then
+            while turtle.suckDown() do end
+            turtle.back()
+        end
+        if way == "left" then turtle.turnRight() else turtle.turnLeft() end
+    end
+    turtle.turnLeft(); turtle.turnLeft()      -- behind
+    if turtle.forward() then
+        while turtle.suckDown() do end
+        turtle.back()
+    end
+    if turtle.forward() then                 -- and the cell ahead
+        while turtle.suckDown() do end
+        turtle.back()
+    end
+    turtle.turnLeft(); turtle.turnLeft()
+end
+
+-- CC:Tweaked hands a dug block's drops straight to the turtle, but not every
+-- setup does: a tool that can be used on the crop, or a harvest mod answering
+-- the interaction, leaves them on the floor instead. Collect the cell below,
+-- and if anything was lying there, the neighbours as well - drops scatter.
+local function collect_drops()
+    local got = false
+    while turtle.suckDown() do got = true end
+    if got then
+        stats.loose = stats.loose + 1
+        sweep_neighbours()
+    end
+    return got
+end
+
 -- one field cell: harvest if ripe, then replant if the cell is empty
 local function tend()
     local has, data = turtle.inspectDown()
     if has and is_ripe(data) then
         if not turtle.digDown() then fail("digDown failed") end
-        -- CC:Tweaked puts a dug block's drops straight into the inventory,
-        -- so there is nothing here to suck up.
+        stats.cut = stats.cut + 1
+        collect_drops()
         has = false
+    elseif has then
+        stats.growing = stats.growing + 1
     end
     if not has then
         if not select_seeds() then fail("out of seeds") end
-        turtle.placeDown()   -- false where the ground is not farmland
+        if turtle.placeDown() then stats.plant = stats.plant + 1 end
     end
 end
 
@@ -150,6 +196,7 @@ local function drop_stack(count)
         print("dump chest full, waiting")
         os.sleep(5)
     end
+    stats.dumped = (stats.dumped or 0) + count
 end
 
 -- empties the harvest into the chest in front, keeping enough seeds for a pass
@@ -263,22 +310,45 @@ local function to_home()
     turtle.turnRight()
 end
 
--- the crops are planted in order, so the cell it starts on ripens first
+-- the crops are planted in order, so the cell it starts on ripens first. A pass
+-- over a field that is still growing cuts nothing, so wait for it instead.
 local function wait_for_ripe(max_secs)
     if not CFG.wait_for_ripe then return end
-    local waited = 0
+    local waited, next_note = 0, 0
     while waited < max_secs do
         local has, data = turtle.inspectDown()
         if not has or is_ripe(data) then return end     -- empty: plant it this pass
+        if waited >= next_note then
+            print(("waiting for the start cell: %s age %s of %s (%ds of %ds)"):format(
+                tostring(data.name or "?"), tostring(data.state and data.state.age),
+                tostring(crop_max_age(data)), waited, max_secs))
+            next_note = next_note + 30
+        end
         os.sleep(5)
         waited = waited + 5
     end
 end
 
+local warned_loose = false
+
 while true do
     unload_and_refuel()   -- fuel, then dump, then face the first column
+
+    stats.cut, stats.plant, stats.growing, stats.loose, stats.dumped = 0, 0, 0, 0, 0
     farm_pass()
     to_home()
+
+    print(("pass: cut %d, planted %d, still growing %d, loose %d, dumped %d | fuel %s"):format(
+        stats.cut, stats.plant, stats.growing, stats.loose, stats.dumped,
+        tostring(turtle.getFuelLevel())))
+    if stats.loose > 0 and not warned_loose then
+        print("note: those crops were lying on the floor, not handed to the turtle.")
+        print("      if that is every cell, a tool that can be used on the crop - or a")
+        print("      harvest mod answering the interaction - is beating the break.")
+        print("      A pickaxe instead of a hoe avoids that.")
+        warned_loose = true
+    end
+
     wait_for_ripe(CFG.max_wait)
 end
 

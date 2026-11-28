@@ -79,7 +79,15 @@ local CFG = {
 ## How it works
 
 One cycle is: `unload_and_refuel()` at home -> `farm_pass()` -> `to_home()` ->
-wait for the start cell to ripen. At home the turtle turns left to the fuel chest,
+report -> wait for the start cell to ripen. It prints one line per pass:
+
+```
+pass: cut 40, planted 40, still growing 0, loose 0, dumped 41 | fuel 1958
+```
+
+`cut` is crops harvested, `still growing` is ripe-less cells it left alone,
+`loose` is harvested cells whose drops had to be picked up off the floor, and
+`dumped` is items sent to the dump chest. At home the turtle turns left to the fuel chest,
 turns left again to the dump chest, then turns back to face the first column and
 starts farming. It empties itself *before* it farms rather than halfway through.
 
@@ -89,10 +97,17 @@ near edge.
 
 * `tend()` looks down: if the crop is ripe it digs it, then plants a seed if the
   cell is empty. Ripeness is looked up per crop in `MAX_AGE` (wheat, carrots and
-  potatoes ripen at 7, beetroot and nether wart at 3).
-* Digging needs no follow-up collection. CC:Tweaked routes a broken block's
-  drops straight into the turtle's inventory; only overflow, when the inventory
-  is full, is thrown behind the turtle.
+  potatoes ripen at 7, beetroot and nether wart at 3), and the age is read
+  through `tonumber` in case a version hands back a string.
+* Digging normally needs no follow-up collection: CC:Tweaked routes a broken
+  block's drops straight into the turtle's inventory, and only overflow, when the
+  inventory is full, is thrown behind it. Not every setup does though - a tool
+  that can be *used* on the crop, or a harvest mod answering the interaction, can
+  leave them on the floor - so `collect_drops()` vacuums the cell below after each
+  dig. That call costs nothing when the drops were handed over, and when it does
+  find something it sweeps the four neighbouring cells as well, because drops
+  scatter. Expect `pass:` lines to say `loose 0`; anything else means the harvest
+  is arriving on the floor and the script is picking it up for you.
 * `deposit()` empties the crop into the chest and drops the seeds beyond
   `SEED_RESERVE` (one pass plus a margin, 60 by default). A pass plants 44 seeds
   and a harvest returns roughly twice that, so the surplus has to leave or the
@@ -138,6 +153,20 @@ the field is really 11 x 4 rather than 10 x 4, planting was done twice per turn
 cell, `digDown()` on an empty cell tills the block below when a hoe is equipped,
 movement return values were ignored, and every movement failure slid the whole
 pattern without a word.
+
+## When something looks wrong
+
+Run it and read the `pass:` line, it usually says what is happening.
+
+| What you see                            | What it means                                                                                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `still growing 40`, `cut 0`             | The crops are not ripe yet. It waits after each pass (up to `max_wait`, 30 minutes) and prints `waiting for the start cell: ... age N of 7`, so you can watch the age climb.            |
+| `loose 40` every pass                   | The harvest is being left on the floor and the turtle is hoovering it up, at 8 extra moves a cell. Usually a tool that can be used on the crop (a hoe) or a harvest mod answering the interaction - a pickaxe avoids that. |
+| `planted` lower than `cut`              | A replant failed somewhere. Dry farmland that has reverted to dirt is the usual reason; put water in the field.                                                                         |
+| nothing at all, it just sits there      | It is waiting for the crop under it to ripen, and saying so every 30 seconds.                                                                                                          |
+| `no fuel chest in front (found ...)`    | It is not on its home cell, or the chests are not where it expects. Nothing is dropped in that case.                                                                                  |
+| `dump chest is full`                    | Empty the dump chest. It waits and retries for two minutes first.                                                                                                                       |
+| `out of seeds`                          | The dump took seeds it needs, or the field has holes it cannot fill.                                                                                                                    |
 
 ## Emulator check
 
