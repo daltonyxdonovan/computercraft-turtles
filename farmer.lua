@@ -91,41 +91,17 @@ local function select_seeds()
     return false
 end
 
-local stats = { cut = 0, plant = 0, growing = 0, loose = 0 }
+local stats = { cut = 0, plant = 0, growing = 0, floor = 0, mopped = 0, dumped = 0 }
 
--- step into the four cells around this one, picking up anything lying in them
-local function sweep_neighbours()
-    for _, way in ipairs({"left", "right"}) do
-        if way == "left" then turtle.turnLeft() else turtle.turnRight() end
-        if turtle.forward() then
-            while turtle.suckDown() do end
-            turtle.back()
-        end
-        if way == "left" then turtle.turnRight() else turtle.turnLeft() end
-    end
-    turtle.turnLeft(); turtle.turnLeft()      -- behind
-    if turtle.forward() then
-        while turtle.suckDown() do end
-        turtle.back()
-    end
-    if turtle.forward() then                 -- and the cell ahead
-        while turtle.suckDown() do end
-        turtle.back()
-    end
-    turtle.turnLeft(); turtle.turnLeft()
-end
-
--- CC:Tweaked hands a dug block's drops straight to the turtle, but not every
--- setup does: a tool that can be used on the crop, or a harvest mod answering
--- the interaction, leaves them on the floor instead. Collect the cell below,
--- and if anything was lying there, the neighbours as well - drops scatter.
-local function collect_drops()
+-- CC:Tweaked hands a dug block's drops straight to the turtle, so this normally
+-- finds nothing - and costs no fuel, since it is one call and no movement. When
+-- it does find something (a tool being used on the crop, or a harvest mod
+-- answering the interaction, both leave the drops on the floor) that cell's
+-- harvest is on the ground, and the stray ones are worth a second walk.
+local function collect_here()
     local got = false
     while turtle.suckDown() do got = true end
-    if got then
-        stats.loose = stats.loose + 1
-        sweep_neighbours()
-    end
+    if got then stats.floor = stats.floor + 1 end
     return got
 end
 
@@ -135,7 +111,7 @@ local function tend()
     if has and is_ripe(data) then
         if not turtle.digDown() then fail("digDown failed") end
         stats.cut = stats.cut + 1
-        collect_drops()
+        collect_here()
         has = false
     elseif has then
         stats.growing = stats.growing + 1
@@ -282,13 +258,14 @@ local function unload_and_refuel()
     turtle.turnLeft()                     -- back along the first column
 end
 
--- farm every column, serpentine: away from home up the first, back down the
--- next, and so on. Enters on the field's first cell facing along it, leaves at
--- the far end of the last column.
-local function farm_pass()
+-- walk every cell of the field, serpentine: away from home up the first
+-- column, back down the next, and so on, calling `visit` on each cell. Enters on
+-- the field's first cell facing along it, leaves at the far end of the last
+-- column, so both passes start and finish in the same place.
+local function walk_field(visit)
     for column = 1, CFG.columns do
         for cell = 1, CFG.column_len do
-            tend()
+            visit()
             if cell < CFG.column_len then fwd(1) end
         end
         if column < CFG.columns then
@@ -300,6 +277,40 @@ local function farm_pass()
             end
         end
     end
+end
+
+-- harvest and replant everything
+local function farm_pass()
+    walk_field(tend)
+end
+
+-- a second walk with no digging, picking up whatever a harvest left scattered
+-- around. Only runs when the first pass found drops on the floor, so a pack that
+-- hands them to the turtle pays nothing for it.
+--
+-- It walks the field backwards - it starts at the far end of the last column,
+-- where the first pass finished - and so it ends up at home rather than needing
+-- the walk back. 39 moves, against the 42 of the pass itself.
+local function collect_pass()
+    turtle.turnLeft()
+    turtle.turnLeft()     -- the pass before finished facing away from the field
+    for column = 1, CFG.columns do
+        for cell = 1, CFG.column_len do
+            local got = false
+            while turtle.suckDown() do got = true end
+            if got then stats.mopped = stats.mopped + 1 end
+            if cell < CFG.column_len then fwd(1) end
+        end
+        if column < CFG.columns then
+            if column % 2 == 1 then
+                turtle.turnLeft(); fwd(1); turtle.turnLeft()
+            else
+                turtle.turnRight(); fwd(1); turtle.turnRight()
+            end
+        end
+    end
+    turtle.turnLeft()
+    turtle.turnLeft()     -- home again, facing along the first column
 end
 
 -- from the far end of the last column, back along the near edge to home, facing
@@ -329,24 +340,30 @@ local function wait_for_ripe(max_secs)
     end
 end
 
-local warned_loose = false
+local warned_floor = false
 
 while true do
     unload_and_refuel()   -- fuel, then dump, then face the first column
 
-    stats.cut, stats.plant, stats.growing, stats.loose, stats.dumped = 0, 0, 0, 0, 0
-    farm_pass()
-    to_home()
+    stats.cut, stats.plant, stats.growing = 0, 0, 0
+    stats.floor, stats.mopped, stats.dumped = 0, 0, 0
 
-    print(("pass: cut %d, planted %d, still growing %d, loose %d, dumped %d | fuel %s"):format(
-        stats.cut, stats.plant, stats.growing, stats.loose, stats.dumped,
+    farm_pass()
+    if stats.floor > 0 then
+        collect_pass()    -- backwards walk, mops up what the harvest scattered,
+    else                  -- and it finishes at home by itself
+        to_home()
+    end
+
+    print(("pass: cut %d, planted %d, growing %d, floor %d, mopped %d, dumped %d | fuel %s"):format(
+        stats.cut, stats.plant, stats.growing, stats.floor, stats.mopped, stats.dumped,
         tostring(turtle.getFuelLevel())))
-    if stats.loose > 0 and not warned_loose then
-        print("note: those crops were lying on the floor, not handed to the turtle.")
-        print("      if that is every cell, a tool that can be used on the crop - or a")
-        print("      harvest mod answering the interaction - is beating the break.")
-        print("      A pickaxe instead of a hoe avoids that.")
-        warned_loose = true
+    if stats.floor > 0 and not warned_floor then
+        print("note: this pack is not handing the harvest to the turtle, so it is")
+        print("      walking the field a second time to pick it up. A tool that can be")
+        print("      used on the crop - a hoe - or a harvest mod is beating the break;")
+        print("      a pickaxe instead avoids that and saves the second walk.")
+        warned_floor = true
     end
 
     wait_for_ripe(CFG.max_wait)

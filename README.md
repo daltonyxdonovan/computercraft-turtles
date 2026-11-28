@@ -82,12 +82,13 @@ One cycle is: `unload_and_refuel()` at home -> `farm_pass()` -> `to_home()` ->
 report -> wait for the start cell to ripen. It prints one line per pass:
 
 ```
-pass: cut 40, planted 40, still growing 0, loose 0, dumped 41 | fuel 1958
+pass: cut 40, planted 40, growing 0, floor 0, mopped 0, dumped 41 | fuel 1958
 ```
 
-`cut` is crops harvested, `still growing` is ripe-less cells it left alone,
-`loose` is harvested cells whose drops had to be picked up off the floor, and
-`dumped` is items sent to the dump chest. At home the turtle turns left to the fuel chest,
+`cut` is crops harvested, `growing` is ripe-less cells it left alone, `floor` is
+harvested cells whose drops were on the ground rather than handed to the turtle
+(any non-zero value means the second walk runs), `mopped` is cells the second
+walk picked something up in, and `dumped` is items sent to the dump chest. At home the turtle turns left to the fuel chest,
 turns left again to the dump chest, then turns back to face the first column and
 starts farming. It empties itself *before* it farms rather than halfway through.
 
@@ -101,13 +102,16 @@ near edge.
   through `tonumber` in case a version hands back a string.
 * Digging normally needs no follow-up collection: CC:Tweaked routes a broken
   block's drops straight into the turtle's inventory, and only overflow, when the
-  inventory is full, is thrown behind it. Not every setup does though - a tool
-  that can be *used* on the crop, or a harvest mod answering the interaction, can
-  leave them on the floor - so `collect_drops()` vacuums the cell below after each
-  dig. That call costs nothing when the drops were handed over, and when it does
-  find something it sweeps the four neighbouring cells as well, because drops
-  scatter. Expect `pass:` lines to say `loose 0`; anything else means the harvest
-  is arriving on the floor and the script is picking it up for you.
+  inventory is full, is thrown behind it. Not every setup does - a tool that can
+  be *used* on the crop, or a harvest mod answering the interaction, can leave
+  them on the floor - so after each dig it calls `suckDown()` once, which costs no
+  fuel and no movement.
+* If that ever finds something, the pack is leaving the harvest on the floor, so
+  after the pass it walks the field a second time with no digging, sucking every
+  cell. That is 39 moves against 42 for the pass itself, where chasing each
+  cell's neighbours one by one cost 8 moves a cell. A pack that hands the drops
+  over never pays it: `floor 0` in the pass line means no second walk.
+* Drops that bounce right off the edge of the field are not chased.
 * `deposit()` empties the crop into the chest and drops the seeds beyond
   `SEED_RESERVE` (one pass plus a margin, 60 by default). A pass plants 44 seeds
   and a harvest returns roughly twice that, so the surplus has to leave or the
@@ -121,8 +125,9 @@ near edge.
 * Movement, dig, plant, deposit and refuel failures stop the program with a
   message instead of letting the pattern drift.
 
-Costs, measured in the emulator: **42 moves per pass (~42 fuel)**, 40 crops dug and
-replanted. Digging and placing are free.
+Costs, measured in the emulator: **42 moves per pass (~42 fuel)** when the pack hands
+the harvest over, and 78 when it needs the second walk (39 + 39). 40 crops dug
+and replanted. Digging and placing are free.
 
 ## What was wrong with the first version
 
@@ -161,7 +166,7 @@ Run it and read the `pass:` line, it usually says what is happening.
 | What you see                            | What it means                                                                                                                                                                        |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `still growing 40`, `cut 0`             | The crops are not ripe yet. It waits after each pass (up to `max_wait`, 30 minutes) and prints `waiting for the start cell: ... age N of 7`, so you can watch the age climb.            |
-| `loose 40` every pass                   | The harvest is being left on the floor and the turtle is hoovering it up, at 8 extra moves a cell. Usually a tool that can be used on the crop (a hoe) or a harvest mod answering the interaction - a pickaxe avoids that. |
+| `floor 40` every pass                   | The harvest is being left on the floor and the turtle is walking the field a second time to pick it up, 78 moves a pass instead of 42. Usually a tool that can be used on the crop (a hoe) or a harvest mod answering the interaction - a pickaxe avoids that. |
 | `planted` lower than `cut`              | A replant failed somewhere. Dry farmland that has reverted to dirt is the usual reason; put water in the field.                                                                         |
 | nothing at all, it just sits there      | It is waiting for the crop under it to ripen, and saying so every 30 seconds.                                                                                                          |
 | `no fuel chest in front (found ...)`    | It is not on its home cell, or the chests are not where it expects. Nothing is dropped in that case.                                                                                  |
