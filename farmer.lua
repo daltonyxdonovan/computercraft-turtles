@@ -1,39 +1,42 @@
--- wheat farm turtle: 11 columns x 4 rows (10 crops + the turn cell per row)
+-- wheat farm turtle: 4 columns x 10 cells, 40 crops
 --
--- Park the turtle at the BASE, facing south, with:
---   * a tool equipped (hoe/pickaxe), or digDown() fails with "No tool to dig with"
---   * seeds in slot 1
---   * a deposit chest one block BEHIND it and a fuel (coal) chest one block to
---     its LEFT, in the pose it holds at the base
+-- Park the turtle on the field's own starting cell - the bottom left corner,
+-- which is also where the chests are - facing along that first column, with:
+--   * a tool equipped (hoe or pickaxe), or digDown() fails with "No tool to dig with"
+--   * seeds somewhere in its inventory
+--   * the fuel (coal) chest one block to its LEFT
+--   * the dump chest one block BEHIND it
 --
--- A cycle is: empty the inventory at the base, drive out, farm, drive back.
--- Emptying first means a full turtle drains itself instead of spilling its
--- harvest, and the deposit chest is checked before anything is dropped, so a
--- missing chest is an error rather than items on the floor.
+-- No compass direction is assumed: the field runs away from the turtle and the
+-- other three columns are to its right.
 --
--- Measured cost: 76 moves per pass, i.e. ~76 fuel. Digging and placing are free.
--- The original 3x3 sweep cost 16 moves per cell (704 fuel a pass) for nothing:
--- CC:Tweaked already puts a dug block's drops into the turtle's inventory.
+-- A cycle is: turn left to the fuel chest and refuel, turn left again to the
+-- dump chest and empty out, turn back to face the first column, then farm all
+-- four columns in a serpentine and drive home. Emptying before the pass means a
+-- full turtle drains itself instead of spilling its harvest - CC:Tweaked throws
+-- the drops of a dug block behind the turtle when they do not fit.
 --
--- Seeds are the one thing that grows without bound: a pass plants 44 and
--- harvests more than that, so SEED_RESERVE is kept and the surplus goes in the
--- chest. A turtle whose 16 slots fill up has nowhere to put a harvest, and
--- CC:Tweaked throws those drops on the ground.
+-- Cost: 42 moves per pass, so ~42 fuel. Digging and placing are free.
 
 local CFG = {
-    row_len      = 10,   -- crops per row; the turn cell adds one more column
-    rows         = 4,
-    seed_slot    = 1,    -- seeds are left here after a deposit
-    seed_reserve = nil,  -- seeds kept for the next pass; default is one pass + 16
-    fuel_target  = 1000, -- top the tank up to this at the base
-    rest_secs    = 30,   -- wait for growth before the next pass
-    max_wait     = 60,   -- longest wait for a ripe crop at the start cell
+    columns       = 4,    -- field columns, farmed one after the other
+    column_len    = 10,   -- cells per column, counting the one it starts on
+    seed_slot     = 1,    -- seeds are left here after a dump
+    seed_reserve  = nil,  -- seeds kept for the next pass; default one pass + 16
+    fuel_target   = 1000, -- top the tank up to this at home
+    max_wait      = 60,   -- longest wait for the start cell to ripen
     wait_for_ripe = true,
 }
 
-local SEED_RESERVE = CFG.seed_reserve or (CFG.row_len * CFG.rows + 16)
+local SEED_RESERVE = CFG.seed_reserve or (CFG.columns * CFG.column_len + 16)
 
 local function fail(msg) error(msg, 0) end
+
+-- the walk home runs back along the near edge, which only lands on the first
+-- column when there is an even number of them
+if CFG.columns % 2 ~= 0 then
+    fail("columns must be an even number: an odd field finishes at the far edge")
+end
 
 local function fuel_level()
     local l = turtle.getFuelLevel()
@@ -93,23 +96,8 @@ local function tend()
     end
     if not has then
         if not select_seeds() then fail("out of seeds") end
-        turtle.placeDown()   -- false on cells with no farmland (turn cells)
+        turtle.placeDown()   -- false where the ground is not farmland
     end
-end
-
-
--- is there anywhere for a harvest to go? CC:Tweaked throws the drops of a dug
--- block behind the turtle when they do not fit, which is where "drops
--- everywhere" comes from.
-local function room_for_crop()
-    for slot = 1, 16 do
-        local d = turtle.getItemDetail(slot)
-        if not d then return true end
-        if d.count < 64 and (d.name == "minecraft:wheat" or d.name == "minecraft:wheat_seeds") then
-            return true
-        end
-    end
-    return false
 end
 
 -- blocks a turtle can drop into. In game a chest reports the generic
@@ -151,53 +139,22 @@ local function need_container(what)
     local seen = front_block()
     if is_container(seen) then return end
     fail("no " .. what .. " chest in front (found " .. tostring(seen) ..
-        ") - is the turtle parked in the right spot?")
+        ") - is the turtle on its home spot?")
 end
 
 local function drop_stack(count)
     local tries = 0
     while not turtle.drop(count) do
         tries = tries + 1
-        if tries > 24 then fail("deposit chest is full") end
-        print("deposit chest full, waiting")
+        if tries > 24 then fail("dump chest is full") end
+        print("dump chest full, waiting")
         os.sleep(5)
     end
 end
 
--- one serpentine pass over the field: starts on the field's first cell facing
--- along row 1, ends one block past the last row's turn cell, same heading.
-local function farm_pass()
-    local row_east = true
-    for row = 1, CFG.rows do
-        if not room_for_crop() then
-            fail("inventory full before row " .. row .. " - is the deposit chest full?")
-        end
-        for _ = 1, CFG.row_len do
-            tend()
-            fwd(1)
-        end
-        -- the cell we now stand on is this row's turn cell (the 11th column)
-        if row_east then turtle.turnRight() else turtle.turnLeft() end
-        tend()
-        fwd(1)
-        if row_east then turtle.turnRight() else turtle.turnLeft() end
-        row_east = not row_east
-    end
-end
-
--- drive to the base; leaves the turtle facing south, which is the pose the
--- deposit and refuel helpers below expect
-local function to_base()
-    fwd(4)                                   -- step off the field
-    turtle.turnLeft()                        -- face the base row
-    fwd(10)
-    turtle.turnLeft()
-    turtle.turnLeft()                        -- face south
-end
-
 -- empties the harvest into the chest in front, keeping enough seeds for a pass
 local function deposit()
-    need_container("deposit")
+    need_container("dump")
 
     -- everything that is not a seed goes in the chest
     for slot = 1, 16 do
@@ -231,6 +188,7 @@ local function deposit()
     turtle.select(CFG.seed_slot)
 end
 
+
 -- burns coal from the chest in front up to CFG.fuel_target
 local function refuel()
     local target = math.min(CFG.fuel_target, fuel_limit())
@@ -258,7 +216,7 @@ local function refuel()
         if not turtle.refuel(1) or fuel_level() == before then
             turtle.drop()                     -- not fuel: give it back
             turtle.select(CFG.seed_slot)
-            fail("the chest in front does not hold fuel")
+            fail("the chest on the left does not hold fuel")
         end
     end
     turtle.select(slot)
@@ -266,34 +224,48 @@ local function refuel()
     turtle.select(CFG.seed_slot)
 end
 
--- the base stop: enters and leaves facing south
+-- home, facing along the first column: fuel is to the left, the dump chest
+-- behind. Leaves facing along that column again.
 local function unload_and_refuel()
-    turtle.turnLeft()
-    turtle.turnLeft()                        -- north: deposit chest
+    turtle.turnLeft()                     -- the fuel chest
+    refuel()
+    turtle.turnLeft()                     -- the dump chest
     deposit()
     turtle.turnLeft()
-    turtle.turnLeft()                        -- south
-    turtle.turnLeft()                        -- east: fuel chest
-    refuel()
-    turtle.turnRight()                       -- south again
+    turtle.turnLeft()                     -- back along the first column
 end
 
--- drive from base back to the field's first cell, facing row 1 again
-local function to_start()
-    fwd(10)
-    turtle.turnRight()
-    fwd(4)
-    turtle.turnRight()
-    fwd(4)
-    turtle.turnRight()
-end
-
--- the crops are planted in order, so the first cell ripens first
-local function wait_for_ripe(max_secs)
-    if not CFG.wait_for_ripe then
-        sleep(CFG.rest_secs)
-        return
+-- farm every column, serpentine: away from home up the first, back down the
+-- next, and so on. Enters on the field's first cell facing along it, leaves at
+-- the far end of the last column.
+local function farm_pass()
+    for column = 1, CFG.columns do
+        for cell = 1, CFG.column_len do
+            tend()
+            if cell < CFG.column_len then fwd(1) end
+        end
+        if column < CFG.columns then
+            -- step sideways into the next column and turn to face back along it
+            if column % 2 == 1 then
+                turtle.turnRight(); fwd(1); turtle.turnRight()
+            else
+                turtle.turnLeft(); fwd(1); turtle.turnLeft()
+            end
+        end
     end
+end
+
+-- from the far end of the last column, back along the near edge to home, facing
+-- along the first column again
+local function to_home()
+    turtle.turnRight()
+    fwd(CFG.columns - 1)
+    turtle.turnRight()
+end
+
+-- the crops are planted in order, so the cell it starts on ripens first
+local function wait_for_ripe(max_secs)
+    if not CFG.wait_for_ripe then return end
     local waited = 0
     while waited < max_secs do
         local has, data = turtle.inspectDown()
@@ -304,9 +276,9 @@ local function wait_for_ripe(max_secs)
 end
 
 while true do
-    unload_and_refuel()          -- parked at the base: empty out, then refuel
-    to_start()                   -- field's first cell, facing row 1
-    wait_for_ripe(CFG.max_wait)  -- the first cell ripens first
+    unload_and_refuel()   -- fuel, then dump, then face the first column
     farm_pass()
-    to_base()                    -- back to the base, facing south
+    to_home()
+    wait_for_ripe(CFG.max_wait)
 end
+
