@@ -696,11 +696,13 @@ local function hunt_step()
     if ok then
         table.remove(hunt_path, 1)
         hunt_moves = hunt_moves + 1
-        if why == "gps" then hunt_path = nil end
-        if hunt_moves % CFG.scan_every == 0 then scan_around() end
-        if #hunt_path == 0 then
+        if why == "gps" then
+            hunt_path = nil
+        elseif #hunt_path == 0 then
             scan_around()
             hunt_path = nil
+        elseif hunt_moves % CFG.scan_every == 0 then
+            scan_around()
         end
     elseif why == "blocked" then
         hunt_path = nil
@@ -740,8 +742,11 @@ local function goto_step()
     local ok, why = step(cell)
     if ok then
         table.remove(path, 1)
-        if why == "gps" then path = nil end
-        if #path == 0 then finish_action() end
+        if why == "gps" then
+            path = nil
+        elseif #path == 0 then
+            finish_action()
+        end
     elseif why == "blocked" or why == "entity" or why == "not adjacent" then
         path = nil
     elseif why == "fuel" then
