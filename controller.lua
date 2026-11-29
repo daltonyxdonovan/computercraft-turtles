@@ -541,12 +541,21 @@ end
 
 local function run_command(cmd, words)
     if cmd == "help" then
-        say("list | select <id> | scan")
+        say("devices | list | select <id> | scan")
         say("hunt/home/stop/status [id]")
         say("goto <x> <y> <z> [id]")
         say("sethome/drop/refuel/clearmap [id]")
         say("relay <side> on|off|status | report")
         say("sound <name> | save/load/clear/quit")
+    elseif cmd == "devices" then
+        local seen = {}
+        for _, name in ipairs(peripheral.getNames()) do
+            local ok, kind = pcall(peripheral.getType, name)
+            seen[#seen + 1] = name .. " [" .. (ok and tostring(kind) or "?") .. "]"
+        end
+        if #seen == 0 then say("no peripherals visible") end
+        for _, line in ipairs(seen) do say(line) end
+        say(("modems detected: %d"):format(#modem_sides))
     elseif cmd == "list" then
         local ids = turtle_ids()
         if #ids == 0 then say("no turtles yet - run melee.lua on one") end
@@ -694,7 +703,8 @@ local function main()
     load_state()
     draw_all()
     if opened == 0 then
-        say("no modem found - open a modem to talk to turtles")
+        say("no modem found - attach a wireless modem to the computer itself")
+        say("(a modem on a monitor is not visible; run devices to list peripherals)")
     else
         say(("modems open: %d"):format(opened))
     end
