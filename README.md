@@ -20,6 +20,7 @@ sync controller            -- ./controller.lua (the base station)
 sync melee                 -- ./melee.lua (the melee turtle)
 sync farmer                -- ./farmer.lua
 sync miner                 -- ./miner.lua
+sync survey                -- ./survey.lua (the recon turtle)
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -43,10 +44,48 @@ terminal it says whether the file was installed, updated or already current.
 | `melee.lua`          | Advanced wireless melee turtle: GPS home, A*, hunting.          |
 | `lib/nav.lua`        | Shared position and navigation (`nav`).                         |
 | `lib/link.lua`       | Shared base-station protocol (`link`).                          |
+| `lib/scan.lua`       | Shared block recording and rendering (`scan`).                  |
+| `survey.lua`         | Recon: flies a rectangle and maps one level of it.              |
 | `navcheck.lua`       | Ask a turtle what is wrong with it, in plain English.           |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
+
+## The mission control map
+
+The second monitor can show a map instead of the event log (`map on`, `map off`):
+every turtle drawn where its GPS says it is, every named point, at a scale that
+fits whatever the base knows about, with a legend tying the marks to names.
+
+Named places are how you avoid coordinates. Park a turtle where you want a place
+recorded, select it on the base, and run `point deposit` (or give coordinates
+outright). `points` lists them, `unpoint <name>` forgets one, and they are saved
+with the rest of the registry. Then `goto deposit` sends the selected turtle
+there, and on an advanced monitor you can simply **tap the map** - the turtle
+goes to that spot, keeping the height it is already at.
+
+## The recon surveyor
+
+`survey.lua` flies a rectangle and maps one level of it:
+
+```lua
+sync lib
+sync survey
+survey depot -20 -20 20 20        -- name, then the two opposite corners
+survey depot -20 -20 20 20 62     -- ... and the level to record
+```
+
+It flies one block above the level, records the block under each cell, writes
+`survey-depot.json` on the turtle, prints the summary and the map on a printer if
+one is attached, and reports the whole map to the base. On the base, `surveys`
+lists what has arrived and `map survey depot` draws it (a survey is usually wider
+than a monitor, so `map survey depot 10 30` shows row 10 from column 30).
+
+The flight is a serpentine through `lib/nav.lua`, so it never digs: it goes round
+what is in the way, and a row it cannot reach is reported and left blank. The map
+is drawn with one character per block - `#` stone, `~` water, `L` logs, `C`
+chests, and the first letter of the name for anything else - and the JSON keeps
+the real block names, so a survey doubles as a blueprint source.
 
 ## The shared library
 

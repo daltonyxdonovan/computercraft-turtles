@@ -13,9 +13,9 @@
 --
 -- Commands: help, list, select <id|name>, hunt [id], home [id], stop [id],
 -- status [id], goto <x y z|point> [id], point <name> [x y z], points,
--- unpoint <name>, map on|off, sethome [id], drop [id], refuel [id],
--- clearmap [id], scan, relay <side> on|off|status, report, sound <name>,
--- save, load, clear, quit.
+-- unpoint <name>, map on|off|survey, surveys, sethome [id], drop [id],
+-- refuel [id], clearmap [id], scan, relay <side> on|off|status, report,
+-- sound <name>, save, load, clear, quit.
 
 local PROTOCOL = "turtlenet"
 local VERSION = 1
@@ -56,6 +56,8 @@ end
 
 local points, point_order = {}, {}      -- named places: the map draws them, and
 local second_view = "log"               -- goto can name them. "log" or "map".
+local surveys, last_survey = {}, nil    -- surveys the fleet has reported
+local survey_view = { name = nil, top = 1, left = 1 }
 
 local function pos_str(p)
     if not p or not p.x then return "?" end
@@ -670,9 +672,42 @@ local function draw_map(entry)
     }
 end
 
+-- ---- a survey view ---------------------------------------------------------
+-- A surveyor reports the map it recorded (lib/scan.lua). That is usually wider and
+-- taller than a monitor, so the base shows a window of it, which "map survey
+-- <name> [top row] [left column]" moves around.
+local function draw_survey(entry)
+    if not entry.drawn then reset_target(entry) end
+    local w, h = entry.w, entry.h
+    local name = survey_view.name or last_survey
+    local s = name and surveys[name]
+    if not s then
+        draw_line(entry, 1, colors.cyan, "SURVEY")
+        draw_line(entry, 2, colors.lightGray, "no survey yet - survey.lua reports one")
+        return
+    end
+    local top = math.max(1, math.min(tonumber(survey_view.top) or 1, s.h))
+    local left = math.max(1, math.min(tonumber(survey_view.left) or 1, s.w))
+    local rows = math.min(h - 2, s.h - top + 1)
+    local cols = math.min(w, s.w - left + 1)
+    draw_line(entry, 1, colors.cyan,
+        ("SURVEY %s  y%d  r%d-%d c%d-%d of %dx%d"):format(
+            tostring(s.name), tonumber(s.y) or 0, top, top + rows - 1,
+            left, left + cols - 1, s.w or 0, s.h or 0))
+    for i = 0, rows - 1 do
+        local line = (s.lines and s.lines[top + i]) or ""
+        draw_line(entry, i + 2, colors.white, line:sub(left, left + cols - 1))
+    end
+    for y = rows + 2, h do
+        draw_line(entry, y, colors.white, "")
+    end
+end
+
 local function draw_second(entry)
     if second_view == "map" then
         draw_map(entry)
+    elseif second_view == "survey" then
+        draw_survey(entry)
     else
         draw_events(entry)
     end
@@ -791,6 +826,10 @@ local function on_status(sender, msg)
     t.inv = tonumber(msg.inv) or t.inv
     t.blocked = tonumber(msg.blocked) or t.blocked
     t.gps = msg.gps
+    if type(msg.survey) == "table" and msg.survey.name then
+        surveys[msg.survey.name] = msg.survey
+        last_survey = msg.survey.name
+    end
     t.last_seen = now()
     local was_off = t.offline
     t.offline = false
@@ -834,6 +873,10 @@ local function on_event(sender, msg)
     t.inv = tonumber(msg.inv) or t.inv
     t.blocked = tonumber(msg.blocked) or t.blocked
     t.gps = msg.gps
+    if type(msg.survey) == "table" and msg.survey.name then
+        surveys[msg.survey.name] = msg.survey
+        last_survey = msg.survey.name
+    end
     t.last_event = tostring(msg.text or msg.kind or "event")
     t.last_seen = now()
     t.offline = false
@@ -906,8 +949,8 @@ local function run_command(cmd, words)
     if cmd == "help" then
         say("devices | list | select <id|name> | scan")
         say("hunt/home/stop/status [id]")
-        say("goto <x y z|point> [id] | map on|off")
-        say("point <name> [x y z] | points | unpoint <name>")
+        say("goto <x y z|point> [id] | map on|off|survey")
+        say("point <name> [x y z] | points | unpoint <name> | surveys")
         say("sethome/drop/refuel/clearmap [id]")
         say("relay <side> on|off|status | report")
         say("sound <name> | save/load/clear/quit")
@@ -990,18 +1033,38 @@ local function run_command(cmd, words)
             second_view = "log"
         elseif what == nil or what == "on" or what == "map" then
             second_view = "map"
+        elseif what == "survey" then
+            local name = words[3] or last_survey
+            if not (name and surveys[name]) then
+                say("no survey called " .. tostring(name or "?")
+                    .. " - a surveyor reports its map with its status")
+                return
+            end
+            survey_view.name = name
+            survey_view.top = tonumber(words[4]) or 1
+            survey_view.left = tonumber(words[5]) or 1
+            second_view = "survey"
         else
-            say("usage: map on|off  (the map takes the second monitor)")
+            say("usage: map on|off|survey [name] [top] [left]")
             return
         end
         dirty = true
         if monitors[2] then
             monitors[2].drawn = nil             -- the view changed: rewrite it all
-            say("the second monitor shows the " .. second_view)
+            say(("the second monitor shows the %s"):format(second_view))
         else
             say("there is no second monitor to show a map on")
         end
         draw_all()
+    elseif cmd == "surveys" then
+        local n = 0
+        for name, s in pairs(surveys) do
+            n = n + 1
+            say(("%-12s y%s  %dx%d  %s cells seen"):format(
+                tostring(name), tostring(s.y), tonumber(s.w) or 0,
+                tonumber(s.h) or 0, tostring(s.seen)))
+        end
+        if n == 0 then say("no surveys yet - run survey.lua on a turtle") end
     elseif cmd == "goto" then
         local x, y, z = tonumber(words[2]), tonumber(words[3]), tonumber(words[4])
         local who = words[5]

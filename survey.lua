@@ -44,12 +44,14 @@ local link = loadmod("link")
 local scan = loadmod("scan")
 
 local survey                      -- the recording, once the map starts
+local announce = false            -- send the map with the next report only, so the
+                                  -- five-second heartbeat does not carry it
 
--- what the base gets: everything nav reports, plus the map itself
+-- what the base gets: everything nav reports, and the map when there is news
 local link_state = {
     report = function()
         local r = nav.report()
-        if survey then
+        if survey and announce then
             r.survey = {
                 name = survey.name, x0 = survey.x0, z0 = survey.z0, y = survey.y,
                 w = survey.w, h = survey.h, seen = survey.seen,
@@ -198,10 +200,12 @@ local function main()
     print_map()
 
     link.state("done")
+    announce = true
+    link.report()                      -- this one report carries the whole map
+    announce = false
     link.event("survey", ("%s: %d of %d cells at y %d%s"):format(
         survey.name, survey.seen, survey.w * survey.h, survey.y,
         gaps > 0 and (" (" .. gaps .. " rows unreachable)") or ""))
-    link.report()
     note("survey done")
 end
 
