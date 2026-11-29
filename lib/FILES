@@ -1,3 +1,4 @@
 # every file `sync lib` installs into ./lib, one per line
 nav.lua
 link.lua
+scan.lua
