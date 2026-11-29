@@ -40,7 +40,7 @@ local CFG = {
     attack_tries = 6,               -- attacks before giving up on an entity
     auto_hunt    = false,           -- start hunting on boot
     max_blocked  = 512,             -- blocked cells remembered
-    facing       = nil,             -- "west"/"W"/n/s/e/w forces facing; skips calibration
+    facing       = "west",          -- forces west; change to north/south/east if needed
     base_id      = nil,
 }
 
@@ -754,7 +754,7 @@ local function main()
     math.randomseed(((os.epoch and os.epoch("utc")) or math.floor(os.clock() * 1000)) + ID)
     load_state()
     local opened = open_modems()
-    note(("melee #%d starting"):format(ID))
+    note(("melee #%d starting (CFG.facing=%s)"):format(ID, tostring(CFG.facing)))
     if opened == 0 then
         fail("no modem - equip/open a wireless modem first")
     end
@@ -793,8 +793,9 @@ local function main()
     send_hello()
 
     if not facing then
-        send_event("error", "facing unknown; set CFG.facing (north/south/east/west)")
-        fail("cannot determine facing; set CFG.facing")
+        send_event("error", ("facing unknown (CFG.facing=%s)"):format(tostring(CFG.facing)))
+        fail(("cannot determine facing (CFG.facing=%s); set it to west")
+            :format(tostring(CFG.facing)))
     end
     if not home.facing or (home.x == pos.x and home.y == pos.y and home.z == pos.z) then
         home.facing = facing

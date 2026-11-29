@@ -531,6 +531,7 @@ local CFG = {
     slot_margin  = 2,            -- return home when fewer slots are free
     attack_tries = 6,            -- attacks before giving up on an entity
     auto_hunt    = false,        -- start hunting on boot
+    facing       = "west",       -- forced instead of GPS calibration
 }
 ```
 
@@ -557,7 +558,7 @@ send the common commands. The base stores the fleet in `controller-data.json`.
 | base says `no modem found` | attach the wireless modem to the computer itself; a modem on a monitor is not visible; run `devices` |
 | base shows a turtle as offline | the turtle's wireless modem, the `CFG.token` in both files, and that `melee` is running |
 | turtle `no GPS fix` | the GPS tower has four satellites and the wireless modem is open; `gps.locate 2` on the turtle should return a position |
-| turtle `cannot determine facing` | give it one free cell in front or behind at startup, or set `CFG.facing` |
+| turtle `cannot determine facing` | the startup line prints `CFG.facing=...`; if it says `nil`, the turtle is running a file where the edit did not stick (sync overwrote it or you edited another copy); set `CFG.facing = "west"` and restart `melee` |
 | turtle `stuck` / `no path` | `clearmap` after the world changed, `sethome`, or raise `CFG.max_climb`/`radius` |
 | `no chest in front` on drop/refuel | place a chest where the turtle faces at home, then `sethome` to record the facing |
 | a base monitor is blank | normal monitors have no touch; the terminal commands always work; check the `peripheral` events/connection |
