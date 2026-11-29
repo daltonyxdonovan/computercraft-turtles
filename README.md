@@ -469,15 +469,18 @@ sync melee
 melee
 ```
 
-On the first run it takes a GPS fix, records the position and facing in
-`melee-state.json`, and broadcasts a hello. The base links automatically (or
-`scan` on the base); the turtle then waits for commands. `CFG.auto_hunt = true`
-starts hunting on boot instead.
+On start it takes a GPS fix, takes that position as home, records home and the
+facing in `melee-state.json`, and broadcasts a hello. The base links
+automatically (or `scan` on the base); the turtle then waits for commands.
+`CFG.auto_hunt = true` starts hunting on boot instead.
 
 ### Home and navigation
 
-* **home** is a GPS position plus a facing. The first run sets it; `sethome` on
-  the base (or after moving the turtle) updates it. It persists.
+* **home** is a GPS position plus a facing. Park the turtle on its home spot
+  before starting it: the position it starts on is taken as home on every boot
+  (`CFG.home_on_start = true`). Set that to `false` to keep the home recorded in
+  `melee-state.json` instead, for a turtle that is restarted away from home.
+  `sethome` on the base updates it at any time.
 * **facing** is calibrated by moving one cell forward/back and comparing GPS
   fixes. If that is wrong, or both cells are blocked (a chest in front and a
   wall behind), set `CFG.facing = "west"` in the repo copy of `melee.lua`.

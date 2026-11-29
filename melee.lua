@@ -7,8 +7,10 @@
 --   sync melee
 --   melee
 --
--- On its first run it records the GPS position as home and the facing as the
--- home facing. A controller (controller.lua) links automatically and can send
+-- Park the turtle on its home spot before starting it: the GPS position it
+-- starts on is taken as home on every start (CFG.home_on_start), along with the
+-- facing it starts on, so home is always right and can be planned from anywhere.
+-- A controller (controller.lua) links automatically and can send
 -- hunt/home/stop/goto/sethome/drop/refuel/clearmap/status commands.
 --
 -- Navigation: GPS locates the turtle, a persistent blocked-cell map remembers
@@ -39,6 +41,7 @@ local CFG = {
     slot_margin  = 2,               -- return home when fewer free slots
     attack_tries = 6,               -- attacks before giving up on an entity
     auto_hunt    = false,           -- start hunting on boot
+    home_on_start = true,           -- the turtle is parked at home; take the starting GPS position as home
     max_blocked  = 512,             -- blocked cells remembered
     facing       = "west",          -- forces west; change to north/south/east if needed
     base_id      = nil,
@@ -790,7 +793,13 @@ local function main()
         facing = calibrated
     end
 
-    if not home then
+    -- the turtle is parked on its home spot before melee is started, so the
+    -- position it starts on is home. CFG.home_on_start = false keeps the saved
+    -- home instead, for a turtle that was restarted away from home.
+    if CFG.home_on_start or not home then
+        if home and not at(home) then
+            note(("home moved %s -> %s"):format(pos_str(home), pos_str(pos)))
+        end
         home = { x = pos.x, y = pos.y, z = pos.z }
     end
     -- announce before the facing check so the base can see a turtle with a
