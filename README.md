@@ -288,9 +288,11 @@ then only the things worth knowing, if any: `sealed N` fluid sources plugged,
 `swam N` fluid cells crossed without a plug, `falls N` blocks that dropped into
 the way, and `rescues N` mid-layer dump runs. The startup line has the grid and
 seal stock; the final line has the block count and final fuel. A hard stop also
-names the layer/column/cell and the work done. The miner is a **one-shot job**:
-there is nothing to regrow, so it stops when `layers` is done, parked on the
-start cell facing the first column.
+names the layer/column/cell and the work done. The same lines are appended to
+`miner.log`, and a stop also writes `miner-stop.txt` (see below) - useful because
+a restart can clear the screen. The miner is a **one-shot job**: there is
+nothing to regrow, so it stops when `layers` is done, parked on the start cell
+facing the first column.
 
 Every move goes through `enter(dir)`:
 
@@ -334,6 +336,56 @@ Limits:
   so that only makes the pit wetter, and the crossing is reported.
 * it does not fight mobs or survive explosions; a creeper that reaches it can
   still destroy it.
+
+### When the miner stops
+
+It never clears the terminal itself, so a blank screen means something else did:
+a server/chunk restart, a startup wrapper, or the computer is off. The output is
+recorded anyway:
+
+* `cat miner-stop.txt` - the last stop: exact layer/column/cell, the reason, a
+  hint, fuel, the equipped tool, the work done and the seal stock.
+* `cat miner.log` - append-only: the startup line, every layer line, and the
+  stop or completion. It survives restarts. `rm miner.log` when it gets long.
+
+Example `miner-stop.txt`:
+
+```
+at layer 31, column 2, cell 7
+reason: forward 1 of 1: minecraft:chest in the way (break_containers is off)
+hint: a container is in the way: set CFG.break_containers = true (with room), or skip this layer with CFG.already_done
+retreat: ok
+fuel: 9986
+tool: minecraft:diamond_pickaxe
+work: dug 6, sealed 0, swam 0, falls 0, rescues 0
+seals held: 64
+```
+
+A stop at the same cell twice is almost always a block:
+
+| `reason:` says                              | What to do                                                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `... chest/barrel ... in the way`           | Set `CFG.break_containers = true` if the turtle has room for the loot, or skip this layer with `already_done` (the layer stays partly mined).                |
+| `Cannot break unbreakable block`            | Bedrock or an unbreakable mod block. Stop above it with a smaller `CFG.layers`, or skip the layer with `already_done` and mine below it if its shaft is clear. |
+| `Cannot break protected block`              | A claim/spawn-protected area. Move the grid or skip the layer.                                                                                            |
+| `No tool to dig with`                       | `tool: none` in the file: the pickaxe is missing or broke. Equip one.                                                                                       |
+| `Cannot break block with this tool`         | The pickaxe is too weak for that block (e.g. iron on obsidian). Use a better one.                                                                           |
+| `the way would not clear: <block> (...)`    | A falling block or entity keeps refilling the cell. Raise `CFG.step_tries`/`CFG.settle`, or clear it.                                                       |
+| `could not swim through ...`                | An obstruction in a fluid cell. Clear it or retry.                                                                                                        |
+
+If `layer 31` is blocked and you want to carry on below it, set
+`already_done = 31`; the next run starts at layer 32 and leaves the blocked
+layer partly mined. This only works when the home shaft through it is clear -
+if the reason says `layer 31, shaft`, the turtle cannot get past it.
+
+The fuel target is not the cause when `fuel:` is high; it only controls the
+surface top-up, and the startup guard already ensures a layer plus the rescue
+trip fit in the tank.
+
+The program warns at startup if no tool is equipped. If `miner.log` shows the
+same `quarry:` line and stop over and over, a startup wrapper is relaunching the
+miner (and may be the thing clearing the screen): fix the wrapper or the block,
+whichever applies.
 
 ## Emulator check
 
@@ -398,6 +450,10 @@ All of these passed:
 * bedrock at layer 1, at layer 4 and mid-column on layer 2: the job stops, the
   turtle walks back to the start pose, and the message names the
   layer/column/cell;
+* the stop post-mortem (`miner-stop.txt`) and append-only `miner.log` are written
+  for bedrock, container, missing-tool and stuck-block stops, with the reason,
+  hint, fuel, tool and progress; a clean run logs the start, every layer and the
+  completion;
 * a chest in the path (stops and names it), a missing pickaxe (stops at the
   shaft), odd `columns`, a too-small `fuel_target` and a 50-fuel tank (all
   refused at startup);

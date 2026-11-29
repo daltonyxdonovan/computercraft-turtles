@@ -91,6 +91,28 @@ local function fuel_limit()
     return type(l) == "number" and l or math.huge
 end
 
+-- the equipped upgrade's item name, or nil. Used to explain "No tool to dig
+-- with" stops without guessing.
+local function equipped_tool()
+    local left, right
+    if turtle.getEquippedLeft then left = turtle.getEquippedLeft() end
+    if turtle.getEquippedRight then right = turtle.getEquippedRight() end
+    if left and left.name then return left.name end
+    if right and right.name then return right.name end
+end
+
+-- append to miner.log. The terminal can be cleared by a restart or a startup
+-- wrapper, so the run is recorded here as well. Never fatal if the disk is full.
+local function log(line)
+    if not (fs and fs.open) then return end
+    pcall(function()
+        local h = fs.open("miner.log", "a")
+        if not h then return end
+        h.writeLine(tostring(line))
+        h.close()
+    end)
+end
+
 -- one layer is the serpentine plus the climb in and out of the shaft. The tank
 -- must cover twice that: the turtle may have to walk home, dump, and walk back
 -- to the same cell, and it only refuels at the surface.
@@ -451,7 +473,8 @@ local function enter(dir)
         if err and tostring(err):lower():find("fuel") then return false, err end
         settle()
     end
-    return false, ("the way would not clear (%s)"):format(tostring(last_err))
+    return false, ("the way would not clear: %s (%s)")
+        :format(tostring((look(dir) or { name = "an obstruction" }).name), tostring(last_err))
 end
 
 local function replay(route)
@@ -470,6 +493,45 @@ local function replay(route)
 end
 
 -- a hazard stopped the job: undo the journal, then report the exact cell
+local function stop_hint(reason)
+    local r = tostring(reason):lower()
+    if r:find("chest") or r:find("barrel") or r:find("shulker") or r:find("container") then
+        return "a container is in the way: set CFG.break_containers = true (with room), or skip this layer with CFG.already_done"
+    elseif r:find("unbreakable") or r:find("protected") then
+        return "this block cannot be mined: stop above it with CFG.layers, or skip this layer with CFG.already_done"
+    elseif r:find("no tool") then
+        return "equip a pickaxe - the old one may have broken"
+    elseif r:find("with this tool") then
+        return "the pickaxe is too weak for that block; use a better one"
+    elseif r:find("would not clear") then
+        return "a falling block or obstruction keeps filling the cell; raise CFG.step_tries/CFG.settle or clear it"
+    elseif r:find("could not swim") then
+        return "the fluid cell would not let the turtle through; clear the obstruction and retry"
+    end
+end
+
+-- leave a short post-mortem on the turtle's disk; the screen may scroll
+local function write_stop(at, msg, hint, ok, why)
+    if not (fs and fs.open) then return end
+    local h = fs.open("miner-stop.txt", "w")
+    if not h then return end
+    h.writeLine("at " .. at)
+    h.writeLine("reason: " .. msg)
+    if hint then h.writeLine("hint: " .. hint) end
+    h.writeLine("retreat: " .. (ok and "ok" or tostring(why)))
+    h.writeLine("fuel: " .. tostring(turtle.getFuelLevel()))
+    h.writeLine("tool: " .. tostring(equipped_tool() or "none"))
+    h.writeLine(("work: dug %d, sealed %d, swam %d, falls %d, rescues %d")
+        :format(stats.dug, stats.seals, stats.swims, stats.falls, stats.rescues))
+    local seals = 0
+    for slot = 1, 16 do
+        local d = turtle.getItemDetail(slot)
+        if d and d.name == CFG.seal_item then seals = seals + d.count end
+    end
+    h.writeLine("seals held: " .. seals)
+    h.close()
+end
+
 local function abort(msg)
     local ok, why = retreat()
     local at
@@ -481,7 +543,12 @@ local function abort(msg)
     end
     local done = ("dug %d, sealed %d, swam %d, falls %d, rescues %d")
         :format(stats.dug, stats.seals, stats.swims, stats.falls, stats.rescues)
+    local hint = stop_hint(msg)
     journal = {}
+    write_stop(at, msg, hint, ok, why)
+    log(("stopped: %s - %s"):format(at, msg))
+    if fs and fs.open then print("stopped - details in miner-stop.txt") end
+    if hint then print("hint: " .. hint) end
     if not ok then
         fail(("%s: %s; could not walk back to the start (%s); %s")
             :format(at, msg, tostring(why), done))
@@ -595,6 +662,10 @@ end
 unload_and_refuel()   -- setup check: the chests, and the tank topped up
 
 local seals = count_item(CFG.seal_item)
+
+-- a previous stop's log should not be mistaken for this run's
+if fs and fs.delete then pcall(fs.delete, "miner-stop.txt") end
+
 local first = DONE + 1
 local todo = CFG.layers - DONE
 local span
@@ -605,13 +676,18 @@ elseif first == CFG.layers then
 else
     span = ("layers %d-%d of %d"):format(first, CFG.layers, CFG.layers)
 end
-print(("quarry: %d x %d cells, %s = %d blocks | fuel %s, seals %d"):format(
+local header = ("quarry: %d x %d cells, %s = %d blocks | fuel %s, seals %d"):format(
     CFG.columns, CFG.column_len, span,
     CFG.columns * CFG.column_len * todo,
-    tostring(turtle.getFuelLevel()), seals))
+    tostring(turtle.getFuelLevel()), seals)
+print(header)
+log(header)
 if seals == 0 then
     print("warning: no " .. CFG.seal_item ..
         " loaded: fluid sources will be swum, not sealed")
+end
+if (turtle.getEquippedLeft or turtle.getEquippedRight) and not equipped_tool() then
+    print("warning: no tool equipped - digging will fail")
 end
 
 local final_fuel = "?"
@@ -638,14 +714,18 @@ for layer = first, CFG.layers do
     if stats.falls > 0 then issues[#issues + 1] = ("falls %d"):format(stats.falls) end
     if stats.rescues > 0 then issues[#issues + 1] = ("rescues %d"):format(stats.rescues) end
 
-    print(("layer %d/%d: fuel %s%s"):format(
+    local line = ("layer %d/%d: fuel %s%s"):format(
         layer, CFG.layers, fuel,
-        #issues > 0 and (" | " .. table.concat(issues, ", ")) or ""))
+        #issues > 0 and (" | " .. table.concat(issues, ", ")) or "")
+    print(line)
+    log(line)
 end
 
 local note = ""
 if DONE > 0 then
     note = (" (from layer %d; %d already done)"):format(first, DONE)
 end
-print(("quarry complete: %d blocks cleared%s | fuel %s"):format(
-    CFG.columns * CFG.column_len * todo, note, final_fuel))
+local line = ("quarry complete: %d blocks cleared%s | fuel %s"):format(
+    CFG.columns * CFG.column_len * todo, note, final_fuel)
+print(line)
+log(line)
