@@ -162,12 +162,19 @@ local function link_open()
     return opened
 end
 
+-- a turtle's nametag is its computer label; report that as its name
+local function link_name()
+    local ok, label = pcall(os.getComputerLabel)
+    if ok and type(label) == "string" and label ~= "" then return label end
+    return LINK.name
+end
+
 local function link_send(msg, force)
     msg.v = VERSION
     msg.token = LINK.token
     msg.id = ID
     msg.role = LINK.role
-    msg.name = LINK.name
+    msg.name = link_name()
     if link_base and not force then
         pcall(rednet.send, link_base, msg, PROTOCOL)
     else

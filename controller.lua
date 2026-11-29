@@ -11,7 +11,7 @@
 --   sync controller
 --   controller
 --
--- Commands: help, list, select <id>, hunt [id], home [id], stop [id],
+-- Commands: help, list, select <id|name>, hunt [id], home [id], stop [id],
 -- status [id], goto <x> <y> <z> [id], sethome [id], drop [id], refuel [id],
 -- clearmap [id], scan, relay <side> on|off|status, report, sound <name>,
 -- save, load, clear, quit.
@@ -176,9 +176,45 @@ local function online_count()
     return n
 end
 
+-- a turtle's name is its nametag, sent as msg.name; nil when it has none
+local function name_of(t)
+    local n = t and t.name
+    if type(n) == "string" and n ~= "" then return n end
+end
+
+-- what to print for a turtle: its name, or #id when it has no nametag
+local function label_of(id, t)
+    return name_of(t or turtles[id]) or ("#" .. tostring(id))
+end
+
+-- a command argument may be an id, a name, or an unambiguous name prefix
+local function resolve_turtle(arg)
+    if arg == nil or arg == "" then return selected end
+    local id = tonumber(arg)
+    if id and turtles[id] then return id end
+    local want = tostring(arg):lower()
+    local hit, ambiguous
+    for _, tid in ipairs(turtle_ids()) do
+        local name = name_of(turtles[tid])
+        if name then
+            local lower = name:lower()
+            if lower == want then return tid end
+            if lower:sub(1, #want) == want then
+                if hit then ambiguous = true end
+                hit = tid
+            end
+        end
+    end
+    if ambiguous then return nil, "more than one turtle matches " .. tostring(arg) end
+    return hit
+end
+
 local function target_of(arg)
-    local id = tonumber(arg) or selected
-    if not id then fail("select a turtle first") end
+    local id, err = resolve_turtle(arg)
+    if not id then
+        if err then fail(err) end
+        fail(arg and ("no turtle matches " .. tostring(arg)) or "select a turtle first")
+    end
     local t = turtles[id]
     if not t then fail("no turtle #" .. tostring(id)) end
     return t
@@ -271,15 +307,20 @@ end
 
 local hitboxes = {}
 
-local function fleet_info()
-    return ("on %d/%d  sel %s"):format(
-        online_count(), #turtle_ids(), selected and ("#" .. selected) or "-")
+local function fleet_info(width)
+    local online, total = online_count(), #turtle_ids()
+    if selected then
+        local named = ("on %d/%d  sel %s"):format(online, total, label_of(selected))
+        if #named <= width then return named end          -- a name if it fits...
+    end
+    return ("on %d/%d  sel %s"):format(online, total,   -- ...otherwise the id
+        selected and ("#" .. selected) or "-")
 end
 
 -- One line per turtle. The richest form is tried first and columns are dropped
 -- from the right until the line fits the monitor, so nothing is cut mid-word.
 local function fleet_line(t, id, online, width)
-    local head  = ("%s#%d"):format(selected == id and ">" or " ", id)
+    local head  = (selected == id and ">" or " ") .. label_of(id, t)
     local role  = tostring(t.role or "?")
     local state = online and tostring(t.state or "?") or "OFF"
     local fuel  = "F" .. tostring(t.fuel or "?")
@@ -351,7 +392,7 @@ local function draw_status(entry)
     paint(mon, colors.white)
     mon.setCursorPos(1, 2)
     paint(mon, colors.lightGray)
-    mon.write(short(fleet_info(), w))
+    mon.write(short(fleet_info(w), w))
     paint(mon, colors.white)
 
     local touch = touch_capable(entry)
@@ -416,7 +457,7 @@ function draw_term()
     paint(term, colors.lightGray)
     term.write(short(("online %d/%d  selected %s  %s"):format(
         online_count(), #turtle_ids(),
-        selected and ("#" .. selected) or "-", hhmmss()), w))
+        selected and label_of(selected) or "-", hhmmss()), w))
     paint(term, colors.white)
 
     local rows = math.max(0, h - 4)
@@ -467,7 +508,7 @@ end
 
 local function command(t, action, args)
     send_to(t.id, { type = "cmd", action = action, args = args or {} })
-    log_event(("-> #%d %s"):format(t.id, action), colors.lightGray)
+    log_event(("-> %s %s"):format(label_of(t.id, t), action), colors.lightGray)
     cue("click")
 end
 
@@ -509,17 +550,17 @@ local function on_status(sender, msg)
     t.offline = false
 
     if new then
-        log_event(("turtle #%d (%s) linked"):format(sender, t.role), colors.lime)
+        log_event(("%s (%s) linked"):format(label_of(sender, t), t.role), colors.lime)
         cue("linked")
         link_to(sender)
     elseif was_off then
-        log_event(("turtle #%d back online"):format(sender), colors.lime)
+        log_event(("%s back online"):format(label_of(sender, t)), colors.lime)
     end
 
     if t.fuel and t.fuel >= 0 and t.fuel < CFG.alarm_fuel then
         if not t.low_fuel then
             t.low_fuel = true
-            log_event(("turtle #%d low fuel: %d"):format(sender, t.fuel), colors.orange)
+            log_event(("%s low fuel: %d"):format(label_of(sender, t), t.fuel), colors.orange)
             cue("lowfuel")
         end
     else
@@ -551,10 +592,11 @@ local function on_event(sender, msg)
     t.last_seen = now()
     t.offline = false
     if new then
-        log_event(("turtle #%d (%s) reported in"):format(sender, t.role), colors.orange)
+        log_event(("%s (%s) reported in"):format(label_of(sender, t), t.role), colors.orange)
         cue("event")
     end
-    log_event(("#%d %s"):format(sender, tostring(msg.text or msg.kind or "event")), msg.colour)
+    log_event(("%s %s"):format(label_of(sender, t),
+        tostring(msg.text or msg.kind or "event")), msg.colour)
     cue("event")
     dirty = true
 end
@@ -570,7 +612,7 @@ local function on_message(sender, msg, proto)
     elseif msg.type == "event" then
         on_event(sender, msg)
     elseif msg.type == "ack" then
-        log_event(("#%d ack %s"):format(sender, tostring(msg.cmd or "?")), colors.lightGray)
+        log_event(("%s ack %s"):format(label_of(sender), tostring(msg.cmd or "?")), colors.lightGray)
     end
     draw_all()
 end
@@ -596,7 +638,7 @@ local function print_report()
     for _, id in ipairs(ids) do
         local t = turtles[id]
         local online = is_online(t)
-        line(("#%d %s %s"):format(id, tostring(t.role or "?"),
+        line(("#%d %s  %s  %s"):format(id, label_of(id, t), tostring(t.role or "?"),
             online and tostring(t.state or "?") or "OFFLINE"))
         line(("  pos %s  home %s  fuel %s"):format(
             pos_str(t.pos), pos_str(t.home), tostring(t.fuel or "?")))
@@ -616,7 +658,7 @@ end
 
 local function run_command(cmd, words)
     if cmd == "help" then
-        say("devices | list | select <id> | scan")
+        say("devices | list | select <id|name> | scan")
         say("hunt/home/stop/status [id]")
         say("goto <x> <y> <z> [id]")
         say("sethome/drop/refuel/clearmap [id]")
@@ -637,27 +679,28 @@ local function run_command(cmd, words)
         for _, id in ipairs(ids) do
             local t = turtles[id]
             local online = is_online(t)
-            say(("#%d %s %s %s F%s H%d %s"):format(
-                id, tostring(t.role or "?"),
+            say(("#%d %s %s %s %s F%s H%d %s"):format(
+                id, label_of(id, t), tostring(t.role or "?"),
                 online and tostring(t.state or "?") or "OFF",
                 pos_str(t.pos), tostring(t.fuel or "?"),
                 tonumber(t.hits) or 0,
                 online and age_str(now() - t.last_seen) or "-"))
         end
     elseif cmd == "select" then
-        local id = tonumber(words[2])
+        local id, err
+        if words[2] then id, err = resolve_turtle(words[2]) end
         if id and turtles[id] then
             selected = id
-            say("selected #" .. id)
+            say("selected " .. label_of(id, turtles[id]))
         else
-            say("usage: select <id> (list shows ids)")
+            say(err or "usage: select <id|name> (list shows both)")
         end
     elseif cmd == "hunt" or cmd == "home" or cmd == "stop"
         or cmd == "status" or cmd == "sethome" or cmd == "drop"
         or cmd == "refuel" or cmd == "clearmap" then
         local t = target_of(words[2])
         command(t, cmd)
-        say(("%s -> #%d"):format(cmd, t.id))
+        say(("%s -> %s"):format(cmd, label_of(t.id, t)))
     elseif cmd == "goto" then
         local x, y, z = tonumber(words[2]), tonumber(words[3]), tonumber(words[4])
         if not (x and y and z) then
@@ -666,7 +709,7 @@ local function run_command(cmd, words)
         end
         local t = target_of(words[5])
         command(t, "goto", { x = x, y = y, z = z })
-        say(("goto #%d -> %d,%d,%d"):format(t.id, x, y, z))
+        say(("goto %s -> %d,%d,%d"):format(label_of(t.id, t), x, y, z))
     elseif cmd == "relay" then
         if not relay then say("no redstone relay attached"); return end
         local side, action = words[2], words[3]
@@ -761,7 +804,7 @@ local function tick()
     for _, turtle in pairs(turtles) do
         if not turtle.offline and t - turtle.last_seen > CFG.offline_after then
             turtle.offline = true
-            log_event(("#%d offline"):format(turtle.id), colors.red)
+            log_event(("%s offline"):format(label_of(turtle.id, turtle)), colors.red)
             cue("offline")
             dirty = true
         end

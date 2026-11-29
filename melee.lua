@@ -249,12 +249,19 @@ local function open_modems()
     return opened
 end
 
+-- a turtle's nametag is its computer label; report that as its name
+local function my_name()
+    local ok, label = pcall(os.getComputerLabel)
+    if ok and type(label) == "string" and label ~= "" then return label end
+    return CFG.name
+end
+
 local function send(msg, force_broadcast)
     msg.v = VERSION
     msg.token = CFG.token
     msg.id = ID
     msg.role = CFG.role
-    msg.name = CFG.name
+    msg.name = my_name()
     local ok, err
     if base_id and not force_broadcast then
         ok, err = pcall(rednet.send, base_id, msg, PROTOCOL)

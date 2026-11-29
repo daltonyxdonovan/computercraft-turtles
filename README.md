@@ -427,7 +427,7 @@ Commands:
 help
 devices                  list peripherals the computer can see
 list                     show every known turtle
-select <id>              choose the default target
+select <id|name>        choose the default target
 hunt [id]                start hunting
 home [id]                return to its home
 stop [id]                stop where it is
@@ -446,11 +446,16 @@ clear                    clear the event log
 quit
 ```
 
-`CFG.token` in `controller.lua` and `melee.lua` is a shared secret: commands and
-telemetry with the wrong token are ignored. Change it in both files on a server
-with other players. `CFG.alarm_fuel` (default 100) is the low-fuel warning
-level. `CFG.offline_after` marks a turtle offline after 30 seconds without a
-message.
+A turtle's **name** is its nametag. Every turtle sends `os.getComputerLabel()`,
+so the fleet list, the event log and both monitors show the name you gave it, and
+fall back to its role when it has no label. Commands take an id **or a name**
+(`select Quarry`, `hunt Wheat`, `stop blade`); a unique name prefix is enough.
+
+`CFG.token` in `controller.lua` and every turtle (`CFG.token` in `melee.lua`,
+`LINK.token` in `farmer.lua`/`miner.lua`) is a shared secret: commands and
+telemetry with the wrong token are ignored. Change it in all of them on a server
+with other players. `CFG.alarm_fuel` (default 100) is the low-fuel warning level.
+`CFG.offline_after` marks a turtle offline after 30 seconds without a message.
 
 The base writes `/controller-data.json` and, when a data disk is mounted, a copy
 to the disk. It loads the local file first and falls back to the disk. Normal
