@@ -276,8 +276,11 @@ local function start()
 end
 link.start = start
 
+-- report, then die like error(msg, 0). If the base asked us to stop, the report is
+-- a stop rather than an error: a turtle that stopped because it was told to must
+-- not be shown as broken.
 local function fatal(text)
-    event("error", text)
+    event(stop_requested and "stop" or "error", text)
     error(tostring(text), 0)
 end
 link.fatal = fatal
