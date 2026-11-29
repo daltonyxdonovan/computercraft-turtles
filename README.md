@@ -1,8 +1,8 @@
-# ComputerCraft farming turtles
+# ComputerCraft turtles
 
-CC:Tweaked turtle programs for Minecraft. Right now: one wheat farm turtle for a
+CC:Tweaked turtle programs for Minecraft. Right now: a wheat farm turtle for a
 4 x 10 field that harvests, replants, dumps the crop into one chest and refuels
-from another.
+from another, and a quarry miner that clears a 4 x 10 x 4 grid below itself.
 
 ## Install on a computer or turtle
 
@@ -17,6 +17,7 @@ After that, `sync` keeps itself and everything else current:
 ```lua
 sync <file> [local name]   -- any file in the repo, with or without .lua
 sync farmer                -- ./farmer.lua
+sync miner                 -- ./miner.lua
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -31,12 +32,13 @@ terminal it says whether the file was installed, updated or already current.
 
 | File                 | What it is                                                     |
 | -------------------- | -------------------------------------------------------------- |
-| `farmer.lua`         | The wheat farm turtle. This is the one to sync.                |
+| `farmer.lua`         | The wheat farm turtle.                                         |
+| `miner.lua`          | The quarry miner: seals fluids, re-checks falls, retreats safely. |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                 |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
 
-## Setup
+## Farm setup
 
 Park the turtle on the field's own **starting cell** - the corner with the
 chests, bottom left - **facing along the first column** (the direction it farms
@@ -76,7 +78,7 @@ local CFG = {
 }
 ```
 
-## How it works
+## How the farm works
 
 One cycle is: `unload_and_refuel()` at home -> `farm_pass()` -> `to_home()` ->
 report -> wait for the start cell to ripen. It prints one line per pass:
@@ -159,7 +161,7 @@ cell, `digDown()` on an empty cell tills the block below when a hoe is equipped,
 movement return values were ignored, and every movement failure slid the whole
 pattern without a word.
 
-## When something looks wrong
+## Farm troubleshooting
 
 Run it and read the `pass:` line, it usually says what is happening.
 
@@ -173,9 +175,136 @@ Run it and read the `pass:` line, it usually says what is happening.
 | `dump chest is full`                    | Empty the dump chest. It waits and retries for two minutes first.                                                                                                                       |
 | `out of seeds`                          | The dump took seeds it needs, or the field has holes it cannot fill.                                                                                                                    |
 
+## Quarry setup
+
+`miner.lua` clears a rectangular quarry below itself. Park it on the grid's own
+**starting cell** - the bottom left corner of the x/z footprint, **on top of the
+first block it will remove** - **facing along the first column** (the direction
+it mines in), with:
+
+* a pickaxe equipped. Without a tool `turtle.digDown()` fails with
+  `No tool to dig with`, and the program stops on the first step of the shaft.
+* the **fuel (coal) chest** one block to its **left** and the **dump chest** one
+  block **behind** it, both on the surface. It checks the chest in front before
+  dropping or sucking, so a wrong parking spot is an error rather than a pile of
+  cobblestone on the ground.
+* **a stack of cobblestone** in the inventory, or whatever `CFG.seal_item` names.
+  Each water/lava source in the way is replaced with one of these; the plug is
+  dug back up as the turtle steps through, so the stack is not used up in normal
+  operation. Only a plug left behind by an aborted job is lost. With no seal
+  blocks the turtle still crosses fluids (it swims, see below); it just cannot
+  consume the source first.
+* solid ground under it: that block is layer 1. The turtle itself is parked one
+  block above layer 1, and layers 2, 3, ... are below that.
+
+Nothing to the left or behind the turtle is mined, so the ground under the
+chests is safe. No compass direction is assumed: the grid runs away from the
+turtle, the other columns are to its right and the layers are below it.
+
+Geometry: 4 columns x 10 cells x 4 layers = **160 blocks**. A layer is the same
+42-move serpentine as the farm, plus 2 moves for every block of depth (down and
+back up), so the four layers are `42*4 + 2*(1+2+3+4)` = **188 moves, 188 fuel**.
+Digging, placing and sealing are free. A mid-layer dump run costs twice the moves
+made so far in that layer (home and back).
+
+Tuning is at the top of the file:
+
+```lua
+local CFG = {
+    columns      = 4,    -- grid columns, mined one after the other
+    column_len   = 10,   -- cells per column, counting the one it starts on
+    layers       = 4,    -- block layers below the turtle; layer 1 is under it
+    fuel_target  = 1000, -- top the tank up to this at the surface
+    seal_item    = "minecraft:cobblestone", -- block used to plug fluid sources
+    seal_reserve = 32,   -- blocks of seal_item kept through a dump
+    seal_tries   = 3,    -- seals spent on one cell before swimming instead
+    step_tries   = 32,   -- clear attempts per step (falls can need several)
+    settle       = 0.15, -- seconds to let falls/liquids move after a dig
+    slot_margin  = 3,    -- empty slots that trigger a mid-layer dump
+    break_containers = false, -- dig chests/barrels too, risking their contents
+    extra_fluids = {},   -- ["modid:block"] = "water"/"lava", for modded fluids
+}
+```
+
+`layers` is the number to change for a deeper quarry. `columns` must stay
+**even**, for the same near-edge walk home as the farm. `fuel_target` must cover
+a layer **and the rescue trip back** (`2 x LAYER_COST`), because the turtle only
+refuels at the surface: a smaller tank could strand it after a mid-layer dump, so
+startup refuses one. `extra_fluids` is for modded liquids whose block name
+`miner.lua` does not know.
+
+## How the quarry works
+
+One cycle is one layer:
+
+1. `shaft(layer, "down")`: step down the shaft at home, clearing the way.
+2. `mine_layer()`: the farm's serpentine, with `enter()` on every cell.
+3. `to_home()`: back along the near edge.
+4. `shaft(layer, "up")`: back up to the surface.
+5. `unload_and_refuel()`: turn twice to the dump chest behind, empty the
+   inventory (keeping the seal reserve), turn right to the fuel chest on the
+   left, top the tank up, turn right to face the first column again.
+
+It prints:
+
+```
+quarry: 4 x 10 cells, 4 layers = 160 blocks, up to 50 fuel a layer | seals 64
+layer 1/4: cells 40, dug 40, sealed 1, swam 1, falls 0, dumped 40, rescues 0 | fuel 1036
+...
+quarry complete: 160 blocks cleared, home on the start cell, facing the first column
+```
+
+`cells` is cells visited, `dug` is blocks removed, `sealed` is fluid sources
+plugged, `swam` is fluid cells crossed without a plug, `falls` is blocks that
+dropped into the way after a dig, `dumped` is items sent to the chest, and
+`rescues` is mid-layer dump runs. The miner is a **one-shot job**: there is
+nothing to regrow, so it stops when `layers` is done, parked on the start cell
+facing the first column.
+
+Every move goes through `enter(dir)`:
+
+* **Inspect first.** The block in the way is read with `inspect`/`inspectUp`/
+  `inspectDown` before it is touched.
+* **A fluid source is plugged.** `place` puts one seal block into the cell (CC's
+  placement falls back to the turtle's own face, so it works with no other block
+  nearby), which consumes the source. The plug is dug and stepped through. A
+  flowing fluid has its source elsewhere, so the turtle swims instead of wasting
+  plugs. CC:Tweaked lets a turtle move into any liquid and has no lava damage
+  path, so swimming is safe even in lava - it is only wet.
+* **Falling blocks re-check.** After every dig it sleeps for `CFG.settle`,
+  inspects again and digs whatever sand, gravel or concrete powder dropped into
+  the cell. The same loop handles a fall that blocks a retreat.
+* **A full inventory is emptied.** Before each dig it counts empty slots. At
+  `CFG.slot_margin` it walks back along its journal of moves, dumps and refuels,
+  replays the journal to the same cell and carries on - so nothing is thrown
+  behind the turtle.
+* **A hard stop is survivable.** Bedrock, a protected block, a chest/barrel
+  (unless `break_containers = true`), a missing pickaxe or a full dump chest stop
+  the job. The turtle walks back along its journal first, then reports the layer,
+  column and cell of the obstacle and what it had done.
+
+Limits:
+
+* a large body of flowing water or lava is crossed, not drained: the part of the
+  layer it touches stays wet and the crossing is reported as `swam`. Only
+  sources directly in the turtle's path are consumed.
+* containers are obstacles by default, because breaking one can spill more than
+  16 slots can take. Set `break_containers = true` to break them anyway.
+* it places no torches, sorts no ore and keeps nothing except the seal reserve.
+* the seal item must be a normal block - not a gravity block, and not a fluid.
+* a modded fluid must be added to `CFG.extra_fluids`; otherwise it looks like a
+  solid block and stops the job.
+* if the way home is blocked by something it cannot dig - bedrock, or a
+  protected block - it stops where it is and says so instead of guessing.
+* `settle` catches falling blocks and water; lava spreads more slowly, so a
+  source just out of sight can still seep in behind the turtle. It is lavaproof,
+  so that only makes the pit wetter, and the crossing is reported.
+* it does not fight mobs or survive explosions; a creeper that reaches it can
+  still destroy it.
+
 ## Emulator check
 
-The `emulator-test/` folder has a world file (a 4 x 10 ripe wheat
+The `emulator-test/` folder has a farmer world file (a 4 x 10 ripe wheat
 field, farmland, both chests, hoe equipped, turtle on its home cell) and a harness that runs a
 program unchanged and counts what the turtle actually did. It stops when the
 turtle is back on its start pose, so pass the number of cycles and the pose it is
@@ -213,3 +342,29 @@ its live state in that case:
 ```bash
 craftos-mcp run old/farmer-v1.lua --world emulator-test/world-farm.json --dir . --timeout 60 --timescale 20
 ```
+
+The harness report is farm-shaped (plants, seeds, wheat), so it does not fit a
+quarry, and there is no miner world file yet. `miner.lua` was instead checked
+with Lua 5.4 against a stub turtle and a block-level world that models vanilla
+behavior: movement into air and liquids, source versus flowing fluids, `place`
+replacing a fluid source, falling sand/gravel, and drops filling the inventory.
+All of these passed:
+
+* clean stone at 4 x 10 x 4, 2 x 5 x 5, 2 x 1 x 1, 2 x 3 x 3, 4 x 7 x 9,
+  6 x 2 x 2 and 8 x 3 x 2: every block dug once, 188 moves for 4 x 10 x 4, home
+  on the start pose, nothing spilled;
+* a water source, a lava source, a 2 x 2 lava pool and a water source in the
+  shaft: sources sealed and consumed or swum, all solids still dug, home;
+* a 3 x 3 region of flowing water: every wet cell swum, no seals wasted on it;
+* sand and gravel falling in from above the layer: re-dug and counted as `falls`;
+* bedrock at layer 1, at layer 4 and mid-column on layer 2: the job stops, the
+  turtle walks back to the start pose, and the message names the
+  layer/column/cell;
+* a chest in the path (stops and names it), a missing pickaxe (stops at the
+  shaft), odd `columns`, a too-small `fuel_target` and a 50-fuel tank (all
+  refused at startup);
+* a lava source with no seal blocks loaded: swum, job completes;
+* 40 unique ore types: 12 mid-layer dump runs, 800 moves, nothing spilled,
+  final inventory just the seal reserve;
+* unique ores plus water, and unique ores plus bedrock: rescues and hazards
+  interact correctly.
