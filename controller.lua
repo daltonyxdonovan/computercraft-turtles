@@ -347,14 +347,23 @@ local function fleet_cell(key, t, id, online)
     return ""
 end
 
--- the columns that fit, each as wide as its widest cell
-local function fleet_columns(ids, width)
+local FLEET_GAP_MIN, FLEET_GAP_MAX = 1, 8
+
+-- the rendered length of a table row
+local function fleet_width(columns, gap)
+    local total = 2                                     -- the marker and its space
+    for _, column in ipairs(columns) do total = total + column.width end
+    return total + math.max(0, #columns - 1) * gap
+end
+
+-- the columns that fit, each as wide as its widest cell, plus the gutter to use
+local function fleet_layout(ids, width)
     local show_hits = false
     for _, id in ipairs(ids) do
         if (tonumber(turtles[id].hits) or 0) > 0 then show_hits = true end
     end
 
-    local columns, total = {}, 1                   -- 1 for the selection marker
+    local columns = {}
     for _, column in ipairs(FLEET_COLUMNS) do
         if column.key ~= "hits" or show_hits then
             local w = #column.head
@@ -362,48 +371,52 @@ local function fleet_columns(ids, width)
                 local t = turtles[id]
                 w = math.max(w, #fleet_cell(column.key, t, id, is_online(t)))
             end
-            w = math.max(column.min, w)
             columns[#columns + 1] = {
-                key = column.key, head = column.head, min = column.min, width = w,
+                key = column.key, head = column.head,
+                min = column.min, width = math.max(column.min, w),
             }
-            total = total + 1 + w
         end
     end
 
-    while #columns > 1 and total - 1 > width do
-        -- the last column is the least important: give it whatever room is left,
-        -- and only drop it when that is too little to be worth showing
+    -- drop the least important column - or shrink the last one into the space
+    -- left - until the table fits the monitor with a plain gutter
+    while #columns > 1 and fleet_width(columns, FLEET_GAP_MIN) > width do
         local last = columns[#columns]
-        local room = width - total + last.width
+        local room = width - fleet_width(columns, FLEET_GAP_MIN) + last.width
         if room >= math.max(last.min, 5) then
-            total = total - last.width + room
             last.width = room
             break
         end
-        total = total - 1 - last.width
         table.remove(columns)
     end
-    return columns
+
+    -- then spend whatever is left over on the gutter, so a wall of screens reads
+    -- as spread out instead of crammed over to the left
+    local gap = FLEET_GAP_MIN
+    if #columns > 1 then
+        local content = 2
+        for _, column in ipairs(columns) do content = content + column.width end
+        gap = math.max(FLEET_GAP_MIN,
+            math.min(FLEET_GAP_MAX, math.floor((width - content) / (#columns - 1))))
+    end
+    return columns, gap
 end
 
--- pad every cell but the last, so the separator stays one space
-local function fleet_text(columns, marker, cells)
-    local parts = { marker }
+-- cells padded to their column width and joined with the gutter
+local function fleet_text(columns, gap, marker, cells)
+    local parts = {}
     for i, column in ipairs(columns) do
         local text = short(cells[i] or "", column.width)
-        if i < #columns then
-            parts[#parts + 1] = text .. string.rep(" ", math.max(0, column.width - #text))
-        else
-            parts[#parts + 1] = text
-        end
+        parts[i] = text .. string.rep(" ", column.width - #text)
     end
-    return table.concat(parts, " ")
+    local line = marker .. " " .. table.concat(parts, string.rep(" ", gap))
+    return (line:gsub("%s+$", ""))
 end
 
 local function fleet_rows(mon, width, y0, y1, hits)
     local ids = turtle_ids()
-    local columns = {}
-    if #ids > 0 then columns = fleet_columns(ids, width) end
+    local columns, gap = {}, FLEET_GAP_MIN
+    if #ids > 0 then columns, gap = fleet_layout(ids, width) end
     local y = y0
 
     if #columns > 0 and y <= y1 then                -- the header row
@@ -411,7 +424,7 @@ local function fleet_rows(mon, width, y0, y1, hits)
         for i, column in ipairs(columns) do heads[i] = column.head end
         mon.setCursorPos(1, y)
         paint(mon, colors.lightGray)
-        mon.write(short(fleet_text(columns, " ", heads), width))
+        mon.write(short(fleet_text(columns, gap, " ", heads), width))
         paint(mon, colors.white)
         y = y + 1
     end
@@ -426,7 +439,7 @@ local function fleet_rows(mon, width, y0, y1, hits)
         end
         mon.setCursorPos(1, y)
         paint(mon, online and (selected == id and colors.yellow or colors.white) or colors.red)
-        mon.write(short(fleet_text(columns, selected == id and ">" or " ", cells), width))
+        mon.write(short(fleet_text(columns, gap, selected == id and ">" or " ", cells), width))
         paint(mon, colors.white)
         hits[#hits + 1] = { y = y, id = id }
         y = y + 1
