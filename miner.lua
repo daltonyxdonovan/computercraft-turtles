@@ -46,7 +46,7 @@ local CFG = {
     layers       = 4,    -- block layers below the turtle; layer 1 is under it
     fuel_target  = 1000, -- top the tank up to this at the surface
     seal_item    = "minecraft:cobblestone", -- block used to plug fluid sources
-    seal_reserve = 32,   -- blocks of seal_item kept through a dump
+    seal_reserve = 64,   -- blocks of seal_item kept through a dump
     seal_tries   = 3,    -- seals spent on one cell before swimming instead
     step_tries   = 32,   -- clear attempts per step (falls can need several)
     settle       = 0.15, -- seconds to let falls/liquids move after a dig
@@ -273,12 +273,18 @@ local function need_container(what)
         ") - is the turtle on its home spot?")
 end
 
+-- say this once per deposit, not every five seconds
+local warned_dump_full = false
+
 local function drop_stack(count)
     local tries = 0
     while not turtle.drop(count) do
         tries = tries + 1
         if tries > 24 then fail("dump chest is full") end
-        print("dump chest full, waiting")
+        if not warned_dump_full then
+            print("dump chest is full - waiting for room")
+            warned_dump_full = true
+        end
         os.sleep(5)
     end
     stats.dumped = stats.dumped + count
@@ -314,6 +320,7 @@ local function deposit()
             surplus = surplus - n
         end
     end
+    warned_dump_full = false
     turtle.select(1)
 end
 
@@ -573,16 +580,19 @@ local function count_item(name)
     return n
 end
 
+unload_and_refuel()   -- setup check: the chests, and the tank topped up
+
 local seals = count_item(CFG.seal_item)
-print(("quarry: %d x %d cells, %d layers = %d blocks, up to %d fuel a layer | seals %d"):format(
+print(("quarry: %d x %d cells, %d layers = %d blocks | fuel %s, seals %d"):format(
     CFG.columns, CFG.column_len, CFG.layers,
-    CFG.columns * CFG.column_len * CFG.layers, LAYER_COST, seals))
+    CFG.columns * CFG.column_len * CFG.layers,
+    tostring(turtle.getFuelLevel()), seals))
 if seals == 0 then
     print("warning: no " .. CFG.seal_item ..
         " loaded: fluid sources will be swum, not sealed")
 end
 
-unload_and_refuel()   -- setup check: the chests, and the tank topped up
+local final_fuel = "?"
 
 for layer = 1, CFG.layers do
     where.layer = layer
@@ -596,13 +606,20 @@ for layer = 1, CFG.layers do
     shaft(layer, "up")    -- the chests are on the surface
     journal = {}
 
+    local fuel = tostring(turtle.getFuelLevel())   -- before the top-up
+    final_fuel = fuel
     unload_and_refuel()   -- the layer's ore goes in the chest before the report
 
-    print(("layer %d/%d: cells %d, dug %d, sealed %d, swam %d, falls %d, dumped %d, rescues %d | fuel %s")
-        :format(layer, CFG.layers, stats.cells, stats.dug, stats.seals,
-            stats.swims, stats.falls, stats.dumped, stats.rescues,
-            tostring(turtle.getFuelLevel())))
+    local issues = {}
+    if stats.seals > 0 then issues[#issues + 1] = ("sealed %d"):format(stats.seals) end
+    if stats.swims > 0 then issues[#issues + 1] = ("swam %d"):format(stats.swims) end
+    if stats.falls > 0 then issues[#issues + 1] = ("falls %d"):format(stats.falls) end
+    if stats.rescues > 0 then issues[#issues + 1] = ("rescues %d"):format(stats.rescues) end
+
+    print(("layer %d/%d: fuel %s%s"):format(
+        layer, CFG.layers, fuel,
+        #issues > 0 and (" | " .. table.concat(issues, ", ")) or ""))
 end
 
-print(("quarry complete: %d blocks cleared, home on the start cell, facing the first column"):format(
-    CFG.columns * CFG.column_len * CFG.layers))
+print(("quarry complete: %d blocks cleared | fuel %s"):format(
+    CFG.columns * CFG.column_len * CFG.layers, final_fuel))

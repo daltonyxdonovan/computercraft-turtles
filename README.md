@@ -73,7 +73,7 @@ local CFG = {
     seed_slot     = 1,    -- seeds are left here after a dump
     seed_reserve  = nil,  -- seeds kept for the next pass; default one pass + 16
     fuel_target   = 1000, -- top the tank up to this at home
-    max_wait      = 60,   -- longest wait for the start cell to ripen
+    max_wait      = 1800, -- longest wait for the start cell to ripen (30 min)
     wait_for_ripe = true,
 }
 ```
@@ -81,18 +81,20 @@ local CFG = {
 ## How the farm works
 
 One cycle is: `unload_and_refuel()` at home -> `farm_pass()` -> `to_home()` ->
-report -> wait for the start cell to ripen. It prints one line per pass:
+report -> wait for the start cell to ripen. It prints one line per pass, plus
+anything that went wrong:
 
 ```
-pass: cut 40, planted 40, growing 0, floor 0, mopped 0, dumped 41 | fuel 1958
+pass 12: fuel 1958 | 40 cut, 40 planted
 ```
 
-`cut` is crops harvested, `growing` is ripe-less cells it left alone, `floor` is
-harvested cells whose drops were on the ground rather than handed to the turtle
-(any non-zero value means the second walk runs), `mopped` is cells the second
-walk picked something up in, and `dumped` is items sent to the dump chest. At home the turtle turns left to the fuel chest,
-turns left again to the dump chest, then turns back to face the first column and
-starts farming. It empties itself *before* it farms rather than halfway through.
+`cut` and `planted` are what the pass did. Only real issues are appended after
+the second `|`: `N not replanted` (a plant failed), `N on the floor` (the
+harvest was not handed to the turtle, so the second walk ran), and `N still
+growing` when the pass harvested nothing because the field was not ready. At
+home the turtle turns left to the fuel chest, turns left again to the dump
+chest, then turns back to face the first column and starts farming. It empties
+itself *before* it farms rather than halfway through.
 
 A pass is a serpentine: 10 cells away from home up the first column, sideways
 into the next, 10 cells back down it, and so on for all four, then home along the
@@ -112,7 +114,8 @@ near edge.
   after the pass it walks the field a second time with no digging, sucking every
   cell. That is 39 moves against 42 for the pass itself, where chasing each
   cell's neighbours one by one cost 8 moves a cell. A pack that hands the drops
-  over never pays it: `floor 0` in the pass line means no second walk.
+  over never pays it: no `on the floor` issue in the pass line means no second
+  walk.
 * Drops that bounce right off the edge of the field are not chased.
 * `deposit()` empties the crop into the chest and drops the seeds beyond
   `SEED_RESERVE` (one pass plus a margin, 60 by default). A pass plants 44 seeds
@@ -163,16 +166,16 @@ pattern without a word.
 
 ## Farm troubleshooting
 
-Run it and read the `pass:` line, it usually says what is happening.
+Run it and read the `pass N:` line, it usually says what is happening.
 
 | What you see                            | What it means                                                                                                                                                                        |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `still growing 40`, `cut 0`             | The crops are not ripe yet. It waits after each pass (up to `max_wait`, 30 minutes) and prints `waiting for the start cell: ... age N of 7`, so you can watch the age climb.            |
-| `floor 40` every pass                   | The harvest is being left on the floor and the turtle is walking the field a second time to pick it up, 78 moves a pass instead of 42. Usually a tool that can be used on the crop (a hoe) or a harvest mod answering the interaction - a pickaxe avoids that. |
-| `planted` lower than `cut`              | A replant failed somewhere. Dry farmland that has reverted to dirt is the usual reason; put water in the field.                                                                         |
-| nothing at all, it just sits there      | It is waiting for the crop under it to ripen, and saying so every 30 seconds.                                                                                                          |
+| `0 cut` with `40 still growing`         | The crops are not ripe yet. It waits after each pass (up to `max_wait`, 30 minutes), prints `waiting for the first cell to ripen` once, then `still waiting: N min` every five minutes. |
+| `40 on the floor` in a pass line        | The harvest is being left on the floor and the turtle is walking the field a second time to pick it up, 78 moves a pass instead of 42. Usually a tool that can be used on the crop (a hoe) or a harvest mod answering the interaction - a pickaxe avoids that. |
+| `N not replanted` in a pass line        | A replant failed somewhere. Dry farmland that has reverted to dirt is the usual reason; put water in the field.                                                                         |
+| nothing at all, it just sits there      | It is waiting for the crop under it to ripen: `waiting for the first cell to ripen`, then `still waiting:` every five minutes.                                                          |
 | `no fuel chest in front (found ...)`    | It is not on its home cell, or the chests are not where it expects. Nothing is dropped in that case.                                                                                  |
-| `dump chest is full`                    | Empty the dump chest. It waits and retries for two minutes first.                                                                                                                       |
+| `dump chest is full - waiting for room` | Empty the dump chest. It waits and retries for two minutes first, and says so once per dump.                                                                                           |
 | `out of seeds`                          | The dump took seeds it needs, or the field has holes it cannot fill.                                                                                                                    |
 
 ## Quarry setup
@@ -216,7 +219,7 @@ local CFG = {
     layers       = 4,    -- block layers below the turtle; layer 1 is under it
     fuel_target  = 1000, -- top the tank up to this at the surface
     seal_item    = "minecraft:cobblestone", -- block used to plug fluid sources
-    seal_reserve = 32,   -- blocks of seal_item kept through a dump
+    seal_reserve = 64,   -- blocks of seal_item kept through a dump
     seal_tries   = 3,    -- seals spent on one cell before swimming instead
     step_tries   = 32,   -- clear attempts per step (falls can need several)
     settle       = 0.15, -- seconds to let falls/liquids move after a dig
@@ -245,21 +248,24 @@ One cycle is one layer:
    inventory (keeping the seal reserve), turn right to the fuel chest on the
    left, top the tank up, turn right to face the first column again.
 
-It prints:
+It prints a short report each time it is back at the surface:
 
 ```
-quarry: 4 x 10 cells, 4 layers = 160 blocks, up to 50 fuel a layer | seals 64
-layer 1/4: cells 40, dug 40, sealed 1, swam 1, falls 0, dumped 40, rescues 0 | fuel 1036
+quarry: 4 x 10 cells, 4 layers = 160 blocks | fuel 1000, seals 64
+layer 1/4: fuel 956
+layer 2/4: fuel 990 | swam 2
 ...
-quarry complete: 160 blocks cleared, home on the start cell, facing the first column
+quarry complete: 160 blocks cleared | fuel 972
 ```
 
-`cells` is cells visited, `dug` is blocks removed, `sealed` is fluid sources
-plugged, `swam` is fluid cells crossed without a plug, `falls` is blocks that
-dropped into the way after a dig, `dumped` is items sent to the chest, and
-`rescues` is mid-layer dump runs. The miner is a **one-shot job**: there is
-nothing to regrow, so it stops when `layers` is done, parked on the start cell
-facing the first column.
+Each `layer` line is the fuel left when it got home, before the chest top-up,
+then only the things worth knowing, if any: `sealed N` fluid sources plugged,
+`swam N` fluid cells crossed without a plug, `falls N` blocks that dropped into
+the way, and `rescues N` mid-layer dump runs. The startup line has the grid and
+seal stock; the final line has the block count and final fuel. A hard stop also
+names the layer/column/cell and the work done. The miner is a **one-shot job**:
+there is nothing to regrow, so it stops when `layers` is done, parked on the
+start cell facing the first column.
 
 Every move goes through `enter(dir)`:
 
@@ -281,7 +287,9 @@ Every move goes through `enter(dir)`:
 * **A hard stop is survivable.** Bedrock, a protected block, a chest/barrel
   (unless `break_containers = true`), a missing pickaxe or a full dump chest stop
   the job. The turtle walks back along its journal first, then reports the layer,
-  column and cell of the obstacle and what it had done.
+  column and cell of the obstacle and what it had done. A full dump chest prints
+  `dump chest is full - waiting for room` once, retries for two minutes, and then
+  stops - at the surface, next to the chest.
 
 Limits:
 

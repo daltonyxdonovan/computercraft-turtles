@@ -164,12 +164,18 @@ local function need_container(what)
         ") - is the turtle on its home spot?")
 end
 
+-- say this once per deposit, not every five seconds
+local warned_dump_full = false
+
 local function drop_stack(count)
     local tries = 0
     while not turtle.drop(count) do
         tries = tries + 1
         if tries > 24 then fail("dump chest is full") end
-        print("dump chest full, waiting")
+        if not warned_dump_full then
+            print("dump chest is full - waiting for room")
+            warned_dump_full = true
+        end
         os.sleep(5)
     end
     stats.dumped = (stats.dumped or 0) + count
@@ -208,6 +214,7 @@ local function deposit()
         end
     end
 
+    warned_dump_full = false
     turtle.select(CFG.seed_slot)
 end
 
@@ -322,29 +329,45 @@ local function to_home()
 end
 
 -- the crops are planted in order, so the cell it starts on ripens first. A pass
--- over a field that is still growing cuts nothing, so wait for it instead.
+-- over a field that is still growing cuts nothing, so wait for it instead. One
+-- line when the wait starts and a progress line every five minutes, not every
+-- thirty seconds.
 local function wait_for_ripe(max_secs)
     if not CFG.wait_for_ripe then return end
-    local waited, next_note = 0, 0
+
+    local has, data = turtle.inspectDown()
+    if not has or is_ripe(data) then return end     -- empty: plant it this pass
+
+    print(("waiting for the first cell to ripen (up to %d min)"):format(
+        math.max(1, math.floor(max_secs / 60))))
+
+    local waited, next_note = 0, 300
     while waited < max_secs do
-        local has, data = turtle.inspectDown()
-        if not has or is_ripe(data) then return end     -- empty: plant it this pass
-        if waited >= next_note then
-            print(("waiting for the start cell: %s age %s of %s (%ds of %ds)"):format(
-                tostring(data.name or "?"), tostring(data.state and data.state.age),
-                tostring(crop_max_age(data)), waited, max_secs))
-            next_note = next_note + 30
-        end
         os.sleep(5)
         waited = waited + 5
+
+        has, data = turtle.inspectDown()
+        if not has or is_ripe(data) then return end
+        if waited >= next_note then
+            print(("still waiting: %d min, age %s of %s"):format(
+                math.floor(waited / 60),
+                tostring(data.state and data.state.age),
+                tostring(crop_max_age(data))))
+            next_note = next_note + 300
+        end
     end
+
+    print(("still not ripe after %d min - farming anyway"):format(
+        math.max(1, math.floor(max_secs / 60))))
 end
 
 local warned_floor = false
+local pass = 0
 
 while true do
     unload_and_refuel()   -- fuel, then dump, then face the first column
 
+    pass = pass + 1
     stats.cut, stats.plant, stats.growing = 0, 0, 0
     stats.floor, stats.mopped, stats.dumped = 0, 0, 0
 
@@ -355,14 +378,23 @@ while true do
         to_home()
     end
 
-    print(("pass: cut %d, planted %d, growing %d, floor %d, mopped %d, dumped %d | fuel %s"):format(
-        stats.cut, stats.plant, stats.growing, stats.floor, stats.mopped, stats.dumped,
-        tostring(turtle.getFuelLevel())))
+    local issues = {}
+    if stats.plant < stats.cut then
+        issues[#issues + 1] = ("%d not replanted"):format(stats.cut - stats.plant)
+    end
+    if stats.floor > 0 then
+        issues[#issues + 1] = ("%d on the floor"):format(stats.floor)
+    end
+    if stats.cut == 0 and stats.growing > 0 then
+        issues[#issues + 1] = ("%d still growing"):format(stats.growing)
+    end
+
+    print(("pass %d: fuel %s | %d cut, %d planted%s"):format(
+        pass, tostring(turtle.getFuelLevel()), stats.cut, stats.plant,
+        #issues > 0 and (" | " .. table.concat(issues, ", ")) or ""))
+
     if stats.floor > 0 and not warned_floor then
-        print("note: this pack is not handing the harvest to the turtle, so it is")
-        print("      walking the field a second time to pick it up. A tool that can be")
-        print("      used on the crop - a hoe - or a harvest mod is beating the break;")
-        print("      a pickaxe instead avoids that and saves the second walk.")
+        print("note: harvest on the floor - a pickaxe avoids the second walk")
         warned_floor = true
     end
 
