@@ -35,6 +35,7 @@ local CFG = {
     max_climb    = 6,               -- highest above home it will fly
     node_limit   = 3000,            -- A* safety cap
     gps_every    = 8,               -- moves between GPS corrections
+    gps_max_jump = 2,               -- a fix further than this from the moved-to cell is a bad fix
     heartbeat    = 5,               -- seconds between status reports
     scan_every   = 3,               -- moves between full attack scans
     fuel_reserve = 80,              -- return home below this
@@ -417,8 +418,8 @@ local function plan_path(from, to)
                 { current.x - 1, current.y, current.z, 1 },
                 { current.x, current.y, current.z + 1, 1 },
                 { current.x, current.y, current.z - 1, 1 },
-                { current.x, current.y + 1, current.z, 2 },
-                { current.x, current.y - 1, current.z, 2 },
+                { current.x, current.y + 1, current.z, 3 },
+                { current.x, current.y - 1, current.z, 3 },
             }
             for _, n in ipairs(neighbours) do
                 local nx, ny, nz, cost = n[1], n[2], n[3], n[4]
@@ -434,6 +435,8 @@ local function plan_path(from, to)
                             open_list[#open_list + 1] = nk
                         elseif ng >= node.g then
                             node = nil
+                        else
+                            node.parent = current_key     -- a cheaper way to it
                         end
                         if node then
                             node.g = ng
@@ -499,11 +502,34 @@ end
 local function sync_gps()
     local p = gps_pos()
     moves_since_gps = 0
+
     if not p then
-        gps_ok = false
+        if gps_ok then
+            gps_ok = false
+            send_event("gps", "no GPS fix - dead reckoning")
+        end
         return false
     end
-    gps_ok = true
+
+    -- The turtle knows every move it made, so it is a good judge of where it is.
+    -- A fix a long way from that cell is a bad reading - a jumpy or offset GPS
+    -- tower - and not a move, and following it is what makes the turtle wander:
+    -- every path would then be drawn from a cell it is not standing in. Ignore
+    -- it, keep the dead reckoning, and say so, so the base shows gps=false.
+    local jump = math.abs(p.x - pos.x) + math.abs(p.y - pos.y) + math.abs(p.z - pos.z)
+    if jump > CFG.gps_max_jump then
+        log(("gps fix ignored (off by %d): %s vs %s"):format(jump, pos_str(pos), pos_str(p)))
+        if gps_ok then
+            gps_ok = false
+            send_event("gps", ("GPS fix off by %d - steering by dead reckoning"):format(jump))
+        end
+        return false
+    end
+
+    if not gps_ok then
+        gps_ok = true
+        send_event("gps", "GPS fix back")
+    end
     if p.x ~= pos.x or p.y ~= pos.y or p.z ~= pos.z then
         log(("gps correction %s -> %s"):format(pos_str(pos), pos_str(p)))
         pos = p
@@ -670,7 +696,7 @@ local function pick_waypoint()
     for _ = 1, 8 do
         local x = home.x + math.random(-CFG.radius, CFG.radius)
         local z = home.z + math.random(-CFG.radius, CFG.radius)
-        local y = home.y + math.random(-1, 1)
+        local y = home.y       -- the level it walks at: home.y - 1 is the floor
         if not is_blocked(x, y, z) then
             local path = plan_route(pos, { x = x, y = y, z = z })
             if path and #path > 0 then
@@ -692,7 +718,16 @@ local function hunt_step()
         return
     end
     if not hunt_path or #hunt_path == 0 then
-        local cell, path = pick_waypoint()
+        local cell, path
+        -- after a bump, keep the same waypoint: the blocked cell is known now, so
+        -- the new route goes around it instead of wandering off to a fresh one
+        if hunt_target and not is_blocked(hunt_target.x, hunt_target.y, hunt_target.z) then
+            path = plan_route(pos, hunt_target)
+            if path and #path > 0 then cell = hunt_target end
+        end
+        if not cell then
+            cell, path = pick_waypoint()
+        end
         if not cell then
             send_event("stuck", "no waypoint found")
             set_mode("idle")
@@ -710,7 +745,7 @@ local function hunt_step()
             hunt_path = nil
         elseif #hunt_path == 0 then
             scan_around()
-            hunt_path = nil
+            hunt_target, hunt_path = nil, nil
         elseif hunt_moves % CFG.scan_every == 0 then
             scan_around()
         end

@@ -503,13 +503,23 @@ automatically (or `scan` on the base); the turtle then waits for commands.
   to a persistent blocked map (`melee-state.json`, capped at `CFG.max_blocked`).
   A* plans around those cells; `clearmap` forgets them if the world changed.
 * **The A-star planner** searches a bounded box (`CFG.plan_margin`) around each
-  leg, with horizontal moves cost 1 and vertical moves cost 2, so it walks around
+  leg, with horizontal moves cost 1 and vertical moves cost 3, so it walks around
   a house before it flies over one. `CFG.max_climb` is the highest above home it
-  will fly. Long `goto`s are broken into `CFG.plan_step` legs.
+  will fly. Long `goto`s are broken into `CFG.plan_step` legs. A blocked cell
+  keeps the hunt's waypoint: the route is redrawn around the obstacle instead of
+  the turtle wandering off to a fresh one.
 * It **never digs**. A wall stays a wall; if no path exists it reports
   `stuck`/`no path` and goes idle rather than damaging the base.
-* GPS is corrected every `CFG.gps_every` moves; if a fix is unavailable it keeps
-  dead reckoning and reports `gps=false`.
+* GPS is checked every `CFG.gps_every` moves. The turtle counts every move it
+  makes, so it is a good judge of where it is: a fix further than
+  `CFG.gps_max_jump` from that cell is a bad reading, not a move. It is ignored,
+  the turtle keeps dead reckoning, and the base is told (`gps=false`, plus an
+  event naming the offset). A jumpy or offset GPS tower used to drag the turtle
+  to a cell it was not standing in, and every route was then drawn from there -
+  which is what made it wander and hover along a line.
+* Hunt waypoints sit on the level the turtle walks at (`home.y`), never a block
+  below it: that cell is the floor, and a refused move into it left a phantom
+  obstacle in the map.
 
 ### Hunting
 
@@ -540,13 +550,16 @@ local CFG = {
     plan_step    = 10,           -- longest leg of a long goto
     plan_margin  = 8,            -- cells A* explores around a leg
     max_climb    = 6,            -- highest above home it will fly
-    gps_every    = 8,            -- moves between GPS corrections
+    gps_every    = 8,            -- moves between GPS checks
+    gps_max_jump = 2,            -- a fix further than this from the tracked cell is a bad fix
     heartbeat    = 5,            -- seconds between status reports
     scan_every   = 3,            -- moves between attack scans
     fuel_reserve = 80,           -- return home below this
     slot_margin  = 2,            -- return home when fewer slots are free
     attack_tries = 6,            -- attacks before giving up on an entity
     auto_hunt    = false,        -- start hunting on boot
+    home_on_start = true,        -- take the starting GPS position as home
+    max_blocked  = 512,          -- blocked cells remembered
     facing       = "west",       -- forced instead of GPS calibration
 }
 ```
@@ -586,6 +599,7 @@ base stores the fleet in `controller-data.json`.
 | turtle `no GPS fix` | the GPS tower has four satellites and the wireless modem is open; `gps.locate 2` on the turtle should return a position |
 | turtle `cannot determine facing` | the startup line prints `CFG.facing=...`; if it says `nil`, the turtle is running a file where the edit did not stick (sync overwrote it or you edited another copy); set `CFG.facing = "west"` and restart `melee` |
 | turtle `stuck` / `no path` | `clearmap` after the world changed, `sethome`, or raise `CFG.max_climb`/`radius` |
+| melee wanders, hovers, or traces a line | `clearmap` first (a stale obstacle map), then read `melee.log`: `gps fix ignored` means the GPS tower is offset or jumpy - that is now ignored rather than followed, but the tower still wants fixing |
 | `no chest in front` on drop/refuel | place a chest where the turtle faces at home, then `sethome` to record the facing |
 | a base monitor is blank | normal monitors have no touch; the terminal commands always work; check the `peripheral` events/connection |
 | base does not see a wired turtle | both modems are opened automatically; check the wired network and `rednet.open` |
