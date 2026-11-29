@@ -17,7 +17,7 @@
 -- intact. All movement and command output is logged to melee.log.
 
 local PROTOCOL = "turtlenet"
-local VERSION = 1
+local VERSION = 2
 local ID = os.getComputerID()
 
 local CFG = {
