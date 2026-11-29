@@ -40,7 +40,7 @@ local CFG = {
     attack_tries = 6,               -- attacks before giving up on an entity
     auto_hunt    = false,           -- start hunting on boot
     max_blocked  = 512,             -- blocked cells remembered
-    facing       = nil,             -- fallback if calibration fails
+    facing       = nil,             -- "west"/"W"/n/s/e/w forces facing; skips calibration
     base_id      = nil,
 }
 
@@ -79,7 +79,7 @@ end
 
 local blocked, blocked_order = {}, {}
 local blocked_dirty, last_save = false, 0
-local pos, facing, base_id = nil, CFG.facing, CFG.base_id
+local pos, facing, base_id = nil, nil, CFG.base_id
 local home = nil
 local mode, target, after, path = "idle", nil, nil, nil
 local hunt_path, hunt_target = nil, nil
@@ -93,6 +93,14 @@ local DIRS = {
 local RIGHT = { north = "east", east = "south", south = "west", west = "north" }
 local LEFT = { north = "west", west = "south", south = "east", east = "north" }
 local OPPOSITE = { north = "south", south = "north", east = "west", west = "east" }
+local SHORT_DIR = { n = "north", s = "south", e = "east", w = "west" }
+
+local function normalize_dir(d)
+    if type(d) ~= "string" then return nil end
+    d = d:lower()
+    d = SHORT_DIR[d] or d
+    if DIRS[d] then return d end
+end
 
 local function dir_from_delta(dx, dz)
     if dx == 1 and dz == 0 then return "east" end
@@ -169,11 +177,11 @@ local function load_state()
     local ok, data = pcall(textutils.unserialiseJSON, body)
     if not ok or type(data) ~= "table" then return false end
     base_id = tonumber(data.base_id) or CFG.base_id
-    facing = data.facing or CFG.facing
+    facing = normalize_dir(data.facing) or normalize_dir(CFG.facing)
     if type(data.home) == "table" and data.home.x then
         home = {
             x = tonumber(data.home.x), y = tonumber(data.home.y),
-            z = tonumber(data.home.z), facing = data.home.facing,
+            z = tonumber(data.home.z), facing = normalize_dir(data.home.facing),
         }
     end
     for _, k in ipairs(data.blocked or {}) do
@@ -193,7 +201,7 @@ local function gps_pos(timeout)
 end
 
 local function face(dir)
-    if not facing then fail("facing is unknown") end
+    if not DIRS[facing] then fail("facing is invalid: " .. tostring(facing)) end
     local guard = 0
     while facing ~= dir and guard < 4 do
         turtle.turnRight()
@@ -238,14 +246,14 @@ local function open_modems()
     return opened
 end
 
-local function send(msg)
+local function send(msg, force_broadcast)
     msg.v = VERSION
     msg.token = CFG.token
     msg.id = ID
     msg.role = CFG.role
     msg.name = CFG.name
     local ok, err
-    if base_id then
+    if base_id and not force_broadcast then
         ok, err = pcall(rednet.send, base_id, msg, PROTOCOL)
     else
         ok, err = pcall(rednet.broadcast, msg, PROTOCOL)
@@ -264,7 +272,7 @@ local function status_msg(kind)
 end
 
 local function send_hello()
-    send(status_msg("hello"))
+    send(status_msg("hello"), true)
 end
 
 local function send_status()
@@ -276,7 +284,7 @@ local function send_event(kind, text)
     local msg = status_msg("event")
     msg.kind = kind
     msg.text = text
-    send(msg)
+    send(msg, kind == "error")
 end
 
 local set_mode
@@ -761,29 +769,43 @@ local function main()
     if not p then fail("no GPS fix - check the GPS tower") end
     pos = p
 
-    local calibrated = calibrate_facing()
-    pos = gps_pos() or pos
-    if calibrated then
+    local forced = normalize_dir(CFG.facing)
+    if CFG.facing and not forced then
+        note(("warning: CFG.facing %q is not north/south/east/west; ignoring")
+            :format(tostring(CFG.facing)))
+    end
+    local calibrated
+    if not forced then
+        calibrated = calibrate_facing()
+        pos = gps_pos() or pos
+    end
+    if forced then
+        facing = forced
+    elseif calibrated then
         facing = calibrated
-    elseif not facing then
-        facing = CFG.facing
-    end
-    if not facing then
-        fail("cannot determine facing; start in open space or set CFG.facing")
-    end
-    if not calibrated then
-        note("warning: facing not calibrated; using " .. facing)
     end
 
     if not home then
-        home = { x = pos.x, y = pos.y, z = pos.z, facing = facing }
-    elseif home.x == pos.x and home.y == pos.y and home.z == pos.z then
+        home = { x = pos.x, y = pos.y, z = pos.z }
+    end
+    -- announce before the facing check so the base can see a turtle with a
+    -- bad facing instead of it disappearing silently
+    send_hello()
+
+    if not facing then
+        send_event("error", "facing unknown; set CFG.facing (north/south/east/west)")
+        fail("cannot determine facing; set CFG.facing")
+    end
+    if not home.facing or (home.x == pos.x and home.y == pos.y and home.z == pos.z) then
         home.facing = facing
     end
     save_state(true)
 
-    note(("home %s facing %s fuel %s"):format(pos_str(home), facing, tostring(fuel())))
-    send_hello()
+    note(("home %s facing %s (%s) fuel %s"):format(
+        pos_str(home), facing,
+        forced and "CFG.facing" or (calibrated and "GPS" or "state"),
+        tostring(fuel())))
+    send_status()
     mode = "idle"
     if CFG.auto_hunt then set_mode("hunt") end
 

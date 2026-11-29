@@ -393,8 +393,12 @@ whichever applies.
 ## Base station
 
 `controller.lua` is the fleet console. It needs a computer with a **wireless
-modem** (a wired modem is opened too, for local turtles); everything else is
-detected if present:
+modem directly on one of the computer's own sides**; a modem attached to a
+monitor is not visible to the computer (a monitor does not bridge its attached
+peripherals). A wired modem on the computer with a cable to a wired modem on the
+monitor lets the computer see the monitor, but the wireless modem still has to
+be on the computer or a wired-exposed block. Once a modem is on the computer,
+everything else is detected if present:
 
 * one or two **monitors** - the largest shows the fleet, the second the event log;
   with one it splits. Advanced touch monitors get clickable rows and a
@@ -420,6 +424,7 @@ Commands:
 
 ```
 help
+devices                  list peripherals the computer can see
 list                     show every known turtle
 select <id>              choose the default target
 hunt [id]                start hunting
@@ -473,8 +478,11 @@ starts hunting on boot instead.
 * **home** is a GPS position plus a facing. The first run sets it; `sethome` on
   the base (or after moving the turtle) updates it. It persists.
 * **facing** is calibrated by moving one cell forward/back and comparing GPS
-  fixes. If both cells are blocked (a chest in front and a wall behind), set
-  `CFG.facing` and the turtle uses that.
+  fixes. If that is wrong, or both cells are blocked (a chest in front and a
+  wall behind), set `CFG.facing = "west"` in the repo copy of `melee.lua`.
+  `West`, `W`, `w` and n/s/e/w are accepted. A set `CFG.facing` is authoritative:
+  it skips calibration and overrides the saved facing. Edit the repo copy and
+  `sync melee`, or edit the turtle's copy after syncing.
 * **obstacle memory**: when a move is refused by a solid block, the cell is added
   to a persistent blocked map (`melee-state.json`, capped at `CFG.max_blocked`).
   A* plans around those cells; `clearmap` forgets them if the world changed.
@@ -504,7 +512,8 @@ inventory or sucks coal from the chest.
 Commands accepted: `hunt`, `home`, `stop`, `status`, `goto <x> <y> <z>`,
 `sethome`, `drop`, `refuel`, `clearmap`, `link`. The turtle writes
 `melee.log` and `melee-state.json`; the first is the full command/state history
-and the second is home/facing/base/blocked cells.
+and the second is home/facing/base/blocked cells. Delete `melee-state.json` to
+forget all of them (or `clearmap` for just the obstacles).
 
 Tuning at the top of `melee.lua`:
 
@@ -533,8 +542,9 @@ message carries `v`, `token`, `id`, `role` and `name`:
 * turtle -> base: `hello`/`status` with `state`, `pos`, `home`, `facing`, `fuel`,
   `hits`, `inv`, `blocked`, `gps`; or `event` with `kind`/`text`.
 * base -> turtle: `link` (adopt this base) or `cmd` with `action`/`args`.
-* A turtle broadcasts hello until it gets a link, then reports to that base
-  every `heartbeat`.
+* A turtle broadcasts hello at startup and after a link, so a stale saved base ID
+  cannot hide it. Normal statuses go to the linked base; errors are broadcast,
+  and a base registers an unknown sender as state `error`.
 
 To add another turtle type (a mining turtle, a builder), give it the same
 hello/status/event poll and command handler; the base lists it by role and can
@@ -544,7 +554,7 @@ send the common commands. The base stores the fleet in `controller-data.json`.
 
 | Symptom | Check |
 | --- | --- |
-| base says `no modem found` | attach/open a wireless modem; the base opens every modem it finds |
+| base says `no modem found` | attach the wireless modem to the computer itself; a modem on a monitor is not visible; run `devices` |
 | base shows a turtle as offline | the turtle's wireless modem, the `CFG.token` in both files, and that `melee` is running |
 | turtle `no GPS fix` | the GPS tower has four satellites and the wireless modem is open; `gps.locate 2` on the turtle should return a position |
 | turtle `cannot determine facing` | give it one free cell in front or behind at startup, or set `CFG.facing` |
@@ -552,6 +562,7 @@ send the common commands. The base stores the fleet in `controller-data.json`.
 | `no chest in front` on drop/refuel | place a chest where the turtle faces at home, then `sethome` to record the facing |
 | a base monitor is blank | normal monitors have no touch; the terminal commands always work; check the `peripheral` events/connection |
 | base does not see a wired turtle | both modems are opened automatically; check the wired network and `rednet.open` |
+| base never lists the melee | the base modem must be on the computer (run `devices`); the melee now broadcasts hello even when its facing is bad, and startup errors are broadcast; check `melee.log`, `list`, and `scan` |
 
 ## Emulator check
 

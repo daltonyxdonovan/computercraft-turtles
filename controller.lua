@@ -167,7 +167,7 @@ local function snapshot()
             id = id, role = t.role, name = t.name, state = t.state,
             pos = t.pos, home = t.home, facing = t.facing, fuel = t.fuel,
             hits = t.hits, inv = t.inv, blocked = t.blocked, gps = t.gps,
-            last_seen = t.last_seen,
+            last_event = t.last_event, last_seen = t.last_seen,
         }
     end
     return data
@@ -475,9 +475,29 @@ end
 
 local function on_event(sender, msg)
     local t = turtles[sender]
-    if t then
-        t.last_seen = now()
-        t.offline = false
+    local new = not t
+    if new then
+        t = { id = sender, hits = 0 }
+        turtles[sender] = t
+        if not selected then selected = sender end
+    end
+    t.role = msg.role or t.role or "?"
+    t.name = msg.name or t.name
+    t.state = "error"
+    t.pos = msg.pos or t.pos
+    t.home = msg.home or t.home
+    t.facing = msg.facing or t.facing
+    t.fuel = tonumber(msg.fuel) or t.fuel
+    t.hits = tonumber(msg.hits) or t.hits or 0
+    t.inv = tonumber(msg.inv) or t.inv
+    t.blocked = tonumber(msg.blocked) or t.blocked
+    t.gps = msg.gps
+    t.last_event = tostring(msg.text or msg.kind or "event")
+    t.last_seen = now()
+    t.offline = false
+    if new then
+        log_event(("turtle #%d (%s) reported in"):format(sender, t.role), colors.orange)
+        cue("event")
     end
     log_event(("#%d %s"):format(sender, tostring(msg.text or msg.kind or "event")), msg.colour)
     cue("event")
