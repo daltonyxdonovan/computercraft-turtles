@@ -401,9 +401,15 @@ be on the computer or a wired-exposed block. Once a modem is on the computer,
 everything else is detected if present:
 
 * one or two **monitors** - the largest shows the fleet, the second the event log;
-  with one it splits. Only **advanced** monitors are touch screens: they get
-  clickable rows and a `[HUNT] [HOME] [STOP] [STATUS] [SCAN]` footer (as many as
-  fit the width - a single block, 15 columns at scale 0.5, fits two). The
+  with one it splits, and two the same size are ordered by their peripheral name
+  so the fleet does not change sides between restarts. The fleet is a table of
+  `NAME STATE FUEL POS HITS AGE` columns, each sized to its contents (the role is
+  not shown: the nametag is the handle), and the columns that do not fit are
+  dropped from the least important end. Only **advanced** monitors are touch
+  screens: they get clickable rows and a `[HUNT] [HOME] [STOP] [STATUS] [SCAN]`
+  footer (as many as fit). A monitor is `round((blocks - 0.3125) / (scale * 6 / 64))`
+  characters wide and `round((blocks - 0.3125) / (scale * 9 / 64))` lines tall, so
+  one block at scale 0.5 is 15 x 10 and a 3 x 2 wall of blocks is 57 x 24. The
   terminal is always the command console.
 * **speakers** - a cue when a turtle links, when it is low on fuel, on a command
   and on an event. `sound <name>` tests one.

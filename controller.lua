@@ -117,7 +117,13 @@ local function discover()
             modem_sides[#modem_sides + 1] = name
         end
     end
-    table.sort(monitors, function(a, b) return a.w * a.h > b.w * b.h end)
+    -- biggest first; equal sizes keep a stable order so the two monitors do not
+    -- swap which one is the fleet and which is the log between restarts
+    table.sort(monitors, function(a, b)
+        local area_a, area_b = a.w * a.h, b.w * b.h
+        if area_a ~= area_b then return area_a > area_b end
+        return a.name < b.name
+    end)
     for _, m in ipairs(monitors) do
         pcall(m.mon.setTextScale, CFG.monitor_scale)
         m.w, m.h = m.mon.getSize()
@@ -317,43 +323,115 @@ local function fleet_info(width)
         selected and ("#" .. selected) or "-")
 end
 
--- One line per turtle. The richest form is tried first and columns are dropped
--- from the right until the line fits the monitor, so nothing is cut mid-word.
-local function fleet_line(t, id, online, width)
-    local head  = (selected == id and ">" or " ") .. label_of(id, t)
-    local role  = tostring(t.role or "?")
-    local state = online and tostring(t.state or "?") or "OFF"
-    local fuel  = "F" .. tostring(t.fuel or "?")
-    local hits  = "H" .. tostring(tonumber(t.hits) or 0)
-    local age   = online and age_str(now() - t.last_seen) or "-"
-    local pos   = pos_str(t.pos)
-    local forms = {
-        ("%s %s %s %s %s %s %s"):format(head, role, state, pos, fuel, hits, age),
-        ("%s %s %s %s %s %s"):format(head, role, state, fuel, hits, age),
-        ("%s %s %s %s %s"):format(head, role, state, fuel, hits),
-        ("%s %s %s %s"):format(head, role, state, fuel),
-        ("%s %s %s"):format(head, state, fuel),
-        ("%s %s"):format(head, state),
-    }
-    for _, line in ipairs(forms) do
-        if #line <= width then return line end
+-- The fleet is a table: one column per field, each as wide as its widest cell,
+-- under a header row. The least important columns are dropped until the table
+-- fits the monitor, so the words line up instead of being packed together, and a
+-- narrow monitor just shows fewer columns. The role is not shown - a turtle's
+-- nametag is a better handle than its role.
+local FLEET_COLUMNS = {
+    { key = "name",  head = "NAME",  min = 4 },
+    { key = "state", head = "STATE", min = 4 },
+    { key = "fuel",  head = "FUEL",  min = 3 },
+    { key = "pos",   head = "POS",   min = 3 },
+    { key = "hits",  head = "HITS",  min = 2 },
+    { key = "age",   head = "AGE",   min = 2 },
+}
+
+local function fleet_cell(key, t, id, online)
+    if key == "name" then return label_of(id, t) end
+    if key == "state" then return online and tostring(t.state or "?") or "OFF" end
+    if key == "fuel" then return tostring(t.fuel or "?") end
+    if key == "pos" then return pos_str(t.pos) end
+    if key == "hits" then return tostring(tonumber(t.hits) or 0) end
+    if key == "age" then return online and age_str(now() - t.last_seen) or "-" end
+    return ""
+end
+
+-- the columns that fit, each as wide as its widest cell
+local function fleet_columns(ids, width)
+    local show_hits = false
+    for _, id in ipairs(ids) do
+        if (tonumber(turtles[id].hits) or 0) > 0 then show_hits = true end
     end
-    return short(head .. " " .. state, width)
+
+    local columns, total = {}, 1                   -- 1 for the selection marker
+    for _, column in ipairs(FLEET_COLUMNS) do
+        if column.key ~= "hits" or show_hits then
+            local w = #column.head
+            for _, id in ipairs(ids) do
+                local t = turtles[id]
+                w = math.max(w, #fleet_cell(column.key, t, id, is_online(t)))
+            end
+            w = math.max(column.min, w)
+            columns[#columns + 1] = {
+                key = column.key, head = column.head, min = column.min, width = w,
+            }
+            total = total + 1 + w
+        end
+    end
+
+    while #columns > 1 and total - 1 > width do
+        -- the last column is the least important: give it whatever room is left,
+        -- and only drop it when that is too little to be worth showing
+        local last = columns[#columns]
+        local room = width - total + last.width
+        if room >= math.max(last.min, 5) then
+            total = total - last.width + room
+            last.width = room
+            break
+        end
+        total = total - 1 - last.width
+        table.remove(columns)
+    end
+    return columns
+end
+
+-- pad every cell but the last, so the separator stays one space
+local function fleet_text(columns, marker, cells)
+    local parts = { marker }
+    for i, column in ipairs(columns) do
+        local text = short(cells[i] or "", column.width)
+        if i < #columns then
+            parts[#parts + 1] = text .. string.rep(" ", math.max(0, column.width - #text))
+        else
+            parts[#parts + 1] = text
+        end
+    end
+    return table.concat(parts, " ")
 end
 
 local function fleet_rows(mon, width, y0, y1, hits)
+    local ids = turtle_ids()
+    local columns = {}
+    if #ids > 0 then columns = fleet_columns(ids, width) end
     local y = y0
-    for _, id in ipairs(turtle_ids()) do
+
+    if #columns > 0 and y <= y1 then                -- the header row
+        local heads = {}
+        for i, column in ipairs(columns) do heads[i] = column.head end
+        mon.setCursorPos(1, y)
+        paint(mon, colors.lightGray)
+        mon.write(short(fleet_text(columns, " ", heads), width))
+        paint(mon, colors.white)
+        y = y + 1
+    end
+
+    for _, id in ipairs(ids) do
         if y > y1 then break end
         local t = turtles[id]
         local online = is_online(t)
+        local cells = {}
+        for i, column in ipairs(columns) do
+            cells[i] = fleet_cell(column.key, t, id, online)
+        end
         mon.setCursorPos(1, y)
         paint(mon, online and (selected == id and colors.yellow or colors.white) or colors.red)
-        mon.write(short(fleet_line(t, id, online, width), width))
+        mon.write(short(fleet_text(columns, selected == id and ">" or " ", cells), width))
         paint(mon, colors.white)
         hits[#hits + 1] = { y = y, id = id }
         y = y + 1
     end
+
     if y == y0 then
         mon.setCursorPos(1, y0)
         paint(mon, colors.lightGray)
