@@ -33,8 +33,8 @@ terminal it says whether the file was installed, updated or already current.
 
 | File                 | What it is                                                     |
 | -------------------- | -------------------------------------------------------------- |
-| `farmer.lua`         | The wheat farm turtle.                                          |
-| `miner.lua`          | The quarry miner (seals fluids, re-checks falls, retreats).     |
+| `farmer.lua`         | The wheat farm turtle; links to the base station.               |
+| `miner.lua`          | The quarry miner; links to the base (fluids, falls, retreats).  |
 | `controller.lua`     | Base station: monitors, rednet, speakers, relay, printer, disk. |
 | `melee.lua`          | Advanced wireless melee turtle: GPS home, A*, hunting.          |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
@@ -548,12 +548,22 @@ message carries `v`, `token`, `id`, `role` and `name`:
   `hits`, `inv`, `blocked`, `gps`; or `event` with `kind`/`text`.
 * base -> turtle: `link` (adopt this base) or `cmd` with `action`/`args`.
 * A turtle broadcasts hello at startup and after a link, so a stale saved base ID
-  cannot hide it. Normal statuses go to the linked base; errors are broadcast,
-  and a base registers an unknown sender as state `error`.
+  cannot hide it. Normal statuses go to the linked base; errors are broadcast, and
+  the base marks a turtle `error` only when it reports one (any other event leaves
+  its state alone).
 
-To add another turtle type (a mining turtle, a builder), give it the same
-hello/status/event poll and command handler; the base lists it by role and can
-send the common commands. The base stores the fleet in `controller-data.json`.
+`melee.lua`, `farmer.lua` and `miner.lua` all speak this. Each opens every modem,
+says hello at startup and after a link, reports its state and fuel on a heartbeat,
+and answers `status` and `stop`. A failure is broadcast as an `error` event, so
+the base shows that turtle as `error` and logs the reason. `stop` is graceful -
+the farmer finishes the pass it is on and the miner retreats along its journal, so
+neither strands itself away from home.
+
+Set the shared secret in `controller.lua` (`CFG.token`) and in every turtle
+(`CFG.token` in `melee.lua`, `LINK.token` in `farmer.lua`/`miner.lua`). To add
+another turtle type (a builder), give it the same hello/status/event poll and
+command handler; the base lists it by role and can send the common commands. The
+base stores the fleet in `controller-data.json`.
 
 ### If it doesn't work
 

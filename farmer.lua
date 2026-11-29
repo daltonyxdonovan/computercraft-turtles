@@ -17,6 +17,10 @@
 -- the drops of a dug block behind the turtle when they do not fit.
 --
 -- Cost: 42 moves per pass, so ~42 fuel. Digging and placing are free.
+--
+-- It links to a base station (controller.lua) and reports its state and fuel, so
+-- the whole fleet shows on the base monitors. The base can also `stop` it, which
+-- takes effect at the end of the pass it is on (so it walks itself home first).
 
 local CFG = {
     columns       = 4,    -- field columns, farmed one after the other
@@ -30,7 +34,11 @@ local CFG = {
 
 local SEED_RESERVE = CFG.seed_reserve or (CFG.columns * CFG.column_len + 16)
 
-local function fail(msg) error(msg, 0) end
+local link_error   -- forward declaration; the base link below fills it in
+local function fail(msg)
+    if link_error then pcall(link_error, msg) end   -- tell the base before we die
+    error(msg, 0)
+end
 
 -- the walk home runs back along the near edge, which only lands on the first
 -- column when there is an even number of them
@@ -48,9 +56,197 @@ local function fuel_limit()
     return type(l) == "number" and l or math.huge
 end
 
+-- ---------------------------------------------------------------------------
+-- Base station link (controller.lua). This turtle speaks the same turtlenet
+-- protocol as melee.lua: it opens every modem, answers a link request with a
+-- hello, reports its state and fuel on a heartbeat, and accepts status and stop
+-- commands. Every failure also goes to the base as an event, so controller.lua
+-- shows the whole fleet. Set LINK.token to match controller.lua.
+--
+-- `stop` is graceful: the turtle finishes the pass it is on (so it walks itself
+-- home) and then stops.
+-- ---------------------------------------------------------------------------
+local PROTOCOL = "turtlenet"
+local VERSION = 1
+local ID = os.getComputerID()
+
+local LINK = {
+    token       = "turtlenet",   -- must match controller.lua
+    role        = "farmer",
+    name        = "farmer",
+    heartbeat   = 5,             -- seconds between status reports
+    poll_every  = 1,             -- seconds between checks for a command
+    gps         = true,          -- report a position when GPS is available
+    gps_timeout = 1,
+    base_id     = nil,
+}
+
+local link_base, link_state = LINK.base_id, "idle"
+local link_last, link_polled = 0, 0
+local link_pos, link_stopped = nil, false
+
+local function link_now()
+    if os.epoch then return os.epoch("utc") / 1000 end
+    return os.clock()
+end
+
+local function link_gps()
+    if not LINK.gps or not (gps and gps.locate) then return nil end
+    local ok, x, y, z = pcall(gps.locate, LINK.gps_timeout)
+    if ok and x then
+        return { x = math.floor(x), y = math.floor(y), z = math.floor(z) }
+    end
+end
+
+-- the turtle is home at the top of a cycle, which is a cheap moment for a fix
+local function link_home_fix()
+    link_pos = link_gps()
+end
+
+local function link_inventory()
+    local n = 0
+    for slot = 1, 16 do n = n + turtle.getItemCount(slot) end
+    return n
+end
+
+local function link_fuel()
+    local l = turtle.getFuelLevel()
+    return type(l) == "number" and l or -1
+end
+
+local function link_open()
+    local opened = 0
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.getType(name) == "modem" and pcall(rednet.open, name) then
+            opened = opened + 1
+        end
+    end
+    return opened
+end
+
+local function link_send(msg, force)
+    msg.v = VERSION
+    msg.token = LINK.token
+    msg.id = ID
+    msg.role = LINK.role
+    msg.name = LINK.name
+    if link_base and not force then
+        pcall(rednet.send, link_base, msg, PROTOCOL)
+    else
+        pcall(rednet.broadcast, msg, PROTOCOL)
+    end
+end
+
+local function link_message(kind)
+    local msg = {
+        type = kind, state = link_state, fuel = link_fuel(),
+        hits = 0, inv = link_inventory(), blocked = 0, gps = link_pos ~= nil,
+    }
+    if link_pos then
+        -- separate tables for pos and home: a shared reference would be a
+        -- "repeated entry" the base cannot write to controller-data.json
+        msg.pos = { x = link_pos.x, y = link_pos.y, z = link_pos.z }
+        msg.home = { x = link_pos.x, y = link_pos.y, z = link_pos.z }
+    end
+    return msg
+end
+
+local function link_report()
+    link_send(link_message("status"))
+    link_last = link_now()
+end
+
+local function link_hello()
+    link_send(link_message("hello"), true)
+end
+
+local function link_event(kind, text)
+    local msg = link_message("event")
+    msg.kind = kind
+    msg.text = tostring(text)
+    link_send(msg, kind == "error")
+end
+link_error = function(text) link_event(link_stopped and "stop" or "error", text) end
+
+local function link_set_state(s)
+    if link_state ~= s then
+        link_state = s
+        link_report()
+    end
+end
+
+local function link_command(msg)
+    local action = tostring(msg.action or "")
+    if action == "status" then
+        link_report()
+    elseif action == "stop" then
+        if not link_stopped then
+            link_stopped = true
+            link_set_state("stopping")
+            link_event("stop", "finishing this pass, then stopping")
+        end
+    elseif action == "link" or action == "scan" then
+        if msg.base then link_base = tonumber(msg.base) end
+        link_hello()
+    else
+        link_event("error", LINK.role .. " cannot " .. action)
+    end
+end
+
+-- take any waiting command without blocking for more than a moment
+local function link_poll()
+    for _ = 1, 8 do
+        local ok, sender, msg, proto = pcall(rednet.receive, PROTOCOL, 0)
+        if not ok or not msg then return end
+        if proto == PROTOCOL and type(msg) == "table" and msg.token == LINK.token then
+            if msg.type == "link" then
+                local new_base = tonumber(msg.base) or sender
+                if new_base then
+                    if link_base ~= new_base then
+                        link_base = new_base
+                        print(("linked to base #%d"):format(new_base))
+                    end
+                    link_hello()
+                end
+            elseif msg.type == "cmd" then
+                if not link_base then link_base = sender end
+                if sender == link_base then link_command(msg) end
+            end
+        end
+    end
+end
+
+-- called on every move: check for a command now and then, report on the heartbeat
+local function link_tick()
+    local t = link_now()
+    if t - link_polled >= LINK.poll_every then
+        link_polled = t
+        link_poll()
+    end
+    if t - link_last >= LINK.heartbeat then
+        link_report()
+    end
+end
+
+local function link_start()
+    local opened = link_open()
+    link_pos = link_gps()
+    if opened > 0 then
+        print(("base link: %d modem(s), %s"):format(opened,
+            link_pos and ("at " .. link_pos.x .. "," .. link_pos.y .. "," .. link_pos.z)
+                or "no GPS fix"))
+    else
+        print("base link: no modem - controller.lua will not see this turtle")
+    end
+    link_last = link_now()
+    link_hello()
+    return opened > 0
+end
+
 -- movement that stops the program instead of silently desyncing the path
 local function step(n, dir)
     for i = 1, n or 1 do
+        link_tick()
         local ok, err = turtle[dir]()
         if not ok then
             fail(("%s %d of %d failed: %s"):format(dir, i, n or 1, tostring(err)))
@@ -345,6 +541,8 @@ local function wait_for_ripe(max_secs)
     while waited < max_secs do
         os.sleep(5)
         waited = waited + 5
+        link_tick()
+        if link_stopped then return end
 
         has, data = turtle.inspectDown()
         if not has or is_ripe(data) then return end
@@ -364,13 +562,18 @@ end
 local warned_floor = false
 local pass = 0
 
-while true do
+link_start()
+
+while not link_stopped do
+    link_home_fix()       -- home again, so a fresh GPS fix is cheap
+    link_set_state("dumping")
     unload_and_refuel()   -- fuel, then dump, then face the first column
 
     pass = pass + 1
     stats.cut, stats.plant, stats.growing = 0, 0, 0
     stats.floor, stats.mopped, stats.dumped = 0, 0, 0
 
+    link_set_state("farming")
     farm_pass()
     if stats.floor > 0 then
         collect_pass()    -- backwards walk, mops up what the harvest scattered,
@@ -398,6 +601,11 @@ while true do
         warned_floor = true
     end
 
+    link_set_state("waiting")
     wait_for_ripe(CFG.max_wait)
 end
+
+print("stopped by the base")
+link_set_state("stopped")
+link_event("stop", ("stopped at home after %d pass(es)"):format(pass))
 

@@ -222,7 +222,12 @@ local function disk_path()
 end
 
 local function save_state(quiet)
-    local body = textutils.serialiseJSON(snapshot())
+    -- a malformed field from one turtle must not take the base down with it
+    local serialised, body = pcall(textutils.serialiseJSON, snapshot())
+    if not serialised then
+        say("state not saved: " .. tostring(body))
+        return
+    end
     local saved = write_file(CFG.data_file, body)
     local path = disk_path()
     if path then saved = write_file(path, body) or saved end
@@ -533,7 +538,7 @@ local function on_event(sender, msg)
     end
     t.role = msg.role or t.role or "?"
     t.name = msg.name or t.name
-    t.state = "error"
+    if tostring(msg.kind or "") == "error" then t.state = "error" end
     t.pos = msg.pos or t.pos
     t.home = msg.home or t.home
     t.facing = msg.facing or t.facing
