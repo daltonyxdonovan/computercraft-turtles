@@ -1,0 +1,750 @@
+-- controller.lua: base station for a ComputerCraft turtle fleet.
+--
+-- Hardware: a computer with a wireless modem (and optionally a wired modem),
+-- two monitors, two speakers, a redstone relay, a disk drive and a printer.
+-- Everything is optional except a modem; the program adapts to what is present.
+--
+-- Turtles run melee.lua (or another program speaking the same protocol) and
+-- link automatically. The terminal is the command console; the monitors show
+-- the fleet and the event log. The disk drive keeps a backup of the registry.
+--
+--   sync controller
+--   controller
+--
+-- Commands: help, list, select <id>, hunt [id], home [id], stop [id],
+-- status [id], goto <x> <y> <z> [id], sethome [id], drop [id], refuel [id],
+-- clearmap [id], scan, relay <side> on|off|status, report, sound <name>,
+-- save, load, clear, quit.
+
+local PROTOCOL = "turtlenet"
+local VERSION = 1
+local BASE_ID = os.getComputerID()
+
+local CFG = {
+    token         = "turtlenet", -- must match melee.lua on every turtle
+    refresh       = 1.0,         -- seconds between redraws and heartbeat checks
+    offline_after = 30,          -- seconds without a message before "offline"
+    log_max       = 120,         -- events kept in memory / shown in reports
+    console_max   = 12,          -- command results kept on the terminal
+    monitor_scale = 0.5,         -- text scale on the monitors
+    save_every    = 15,          -- seconds between automatic saves
+    data_file     = "controller-data.json",
+    alarm_fuel    = 100,         -- low-fuel warning threshold
+}
+
+local function fail(msg) error(msg, 0) end
+
+local function now()
+    if os.epoch then return os.epoch("utc") / 1000 end
+    return os.clock()
+end
+
+local function hhmmss(t)
+    local s = math.floor(t or now())
+    return ("%02d:%02d:%02d"):format(
+        math.floor(s / 3600) % 24, math.floor(s / 60) % 60, s % 60)
+end
+
+local function age_str(secs)
+    if not secs then return "?" end
+    if secs < 0 then secs = 0 end
+    if secs < 60 then return ("%ds"):format(math.floor(secs)) end
+    if secs < 3600 then return ("%dm"):format(math.floor(secs / 60)) end
+    return ("%dh"):format(math.floor(secs / 3600))
+end
+
+local function pos_str(p)
+    if not p or not p.x then return "?" end
+    return ("%d,%d,%d"):format(p.x, p.y, p.z)
+end
+
+local function short(text, width)
+    text = tostring(text)
+    if #text > width then return text:sub(1, width) end
+    return text
+end
+
+local function paint(target, colour)
+    if colour then pcall(target.setTextColour, colour) end
+end
+
+local monitors, speakers = {}, {}
+local relay, printer, drive
+local modem_sides = {}
+
+local function discover()
+    monitors, speakers, modem_sides = {}, {}, {}
+    relay, printer, drive = nil, nil, nil
+    for _, name in ipairs(peripheral.getNames()) do
+        local kind = peripheral.getType(name)
+        if kind == "monitor" then
+            local mon = peripheral.wrap(name)
+            local w, h = mon.getSize()
+            monitors[#monitors + 1] = { name = name, mon = mon, w = w, h = h }
+        elseif kind == "speaker" then
+            speakers[#speakers + 1] = peripheral.wrap(name)
+        elseif kind == "redstone_relay" and not relay then
+            relay = peripheral.wrap(name)
+        elseif kind == "printer" and not printer then
+            printer = peripheral.wrap(name)
+        elseif kind == "drive" and not drive then
+            drive = peripheral.wrap(name)
+        elseif kind == "modem" then
+            modem_sides[#modem_sides + 1] = name
+        end
+    end
+    table.sort(monitors, function(a, b) return a.w * a.h > b.w * b.h end)
+    for _, m in ipairs(monitors) do
+        pcall(m.mon.setTextScale, CFG.monitor_scale)
+        m.w, m.h = m.mon.getSize()
+    end
+end
+
+local turtles, selected = {}, nil
+local events, console = {}, {}
+local input = ""
+local dirty, last_save = false, 0
+local say, draw_all, draw_term, execute
+
+local function log_event(text, colour)
+    events[#events + 1] = { at = now(), text = tostring(text), colour = colour }
+    while #events > CFG.log_max do table.remove(events, 1) end
+    dirty = true
+end
+
+local function play(name, volume, pitch)
+    if not name then return end
+    for _, speaker in ipairs(speakers) do
+        pcall(speaker.playSound, name, volume or 1, pitch or 1)
+    end
+end
+
+local function cue(kind)
+    if kind == "linked" then
+        play("minecraft:block.note_block.pling", 1, 1.5)
+    elseif kind == "click" then
+        play("minecraft:ui.button.click", 0.5, 1)
+    elseif kind == "lowfuel" then
+        play("minecraft:block.note_block.bass", 1, 0.7)
+    elseif kind == "offline" then
+        play("minecraft:block.note_block.bass", 1, 0.5)
+    elseif kind == "event" then
+        play("minecraft:block.note_block.hat", 0.6, 1.2)
+    end
+end
+
+local function turtle_ids()
+    local ids = {}
+    for id in pairs(turtles) do ids[#ids + 1] = id end
+    table.sort(ids)
+    return ids
+end
+
+local function is_online(t)
+    return not t.offline and now() - t.last_seen <= CFG.offline_after
+end
+
+local function online_count()
+    local n = 0
+    for _, t in pairs(turtles) do
+        if is_online(t) then n = n + 1 end
+    end
+    return n
+end
+
+local function target_of(arg)
+    local id = tonumber(arg) or selected
+    if not id then fail("select a turtle first") end
+    local t = turtles[id]
+    if not t then fail("no turtle #" .. tostring(id)) end
+    return t
+end
+
+local function snapshot()
+    local data = { selected = selected, turtles = {} }
+    for id, t in pairs(turtles) do
+        data.turtles[tostring(id)] = {
+            id = id, role = t.role, name = t.name, state = t.state,
+            pos = t.pos, home = t.home, facing = t.facing, fuel = t.fuel,
+            hits = t.hits, inv = t.inv, blocked = t.blocked, gps = t.gps,
+            last_seen = t.last_seen,
+        }
+    end
+    return data
+end
+
+local function write_file(path, body)
+    local ok, handle = pcall(fs.open, path, "w")
+    if not ok or not handle then return false end
+    handle.write(body)
+    handle.close()
+    return true
+end
+
+local function read_file(path)
+    if not fs.exists(path) then return nil end
+    local handle = fs.open(path, "r")
+    if not handle then return nil end
+    local body = handle.readAll()
+    handle.close()
+    return body
+end
+
+local function disk_path()
+    if not drive then return nil end
+    local ok, mount = pcall(drive.getMountPath)
+    if not ok or not mount then return nil end
+    return fs.combine(mount, CFG.data_file)
+end
+
+local function save_state(quiet)
+    local body = textutils.serialiseJSON(snapshot())
+    local saved = write_file(CFG.data_file, body)
+    local path = disk_path()
+    if path then saved = write_file(path, body) or saved end
+    last_save = now()
+    dirty = false
+    if not quiet then
+        say(saved and "state saved" or "state saved locally (no writable disk)")
+    end
+end
+
+local function load_state()
+    local body = read_file(CFG.data_file)
+    if not body then
+        local path = disk_path()
+        if path then body = read_file(path) end
+    end
+    if not body then return false end
+    local ok, data = pcall(textutils.unserialiseJSON, body)
+    if not ok or type(data) ~= "table" then return false end
+    for key, t in pairs(data.turtles or {}) do
+        local id = tonumber(key) or t.id
+        if id and id == math.floor(id) then
+            t.id = id
+            t.offline = true
+            t.last_seen = 0
+            turtles[id] = t
+        end
+    end
+    selected = tonumber(data.selected)
+    if selected and not turtles[selected] then selected = nil end
+    return true
+end
+
+local function open_modems()
+    local opened = 0
+    for _, side in ipairs(modem_sides) do
+        if pcall(rednet.open, side) then opened = opened + 1 end
+    end
+    return opened
+end
+
+local hitboxes = {}
+
+local function fleet_rows(mon, width, y0, y1, hits)
+    local y = y0
+    local ids = turtle_ids()
+    for _, id in ipairs(ids) do
+        if y > y1 then break end
+        local t = turtles[id]
+        local online = is_online(t)
+        local line = ("%s#%-3d %-5s %-7s %-13s F%-5s H%-4d %s"):format(
+            selected == id and ">" or " ", id, tostring(t.role or "?"),
+            online and tostring(t.state or "?") or "OFF",
+            pos_str(t.pos), tostring(t.fuel or "?"), tonumber(t.hits) or 0,
+            online and age_str(now() - t.last_seen) or "-")
+        mon.setCursorPos(1, y)
+        paint(mon, online and (selected == id and colors.yellow or colors.white) or colors.red)
+        mon.write(short(line, width))
+        paint(mon, colors.white)
+        hits[#hits + 1] = { y = y, id = id }
+        y = y + 1
+    end
+    if y == y0 then
+        mon.setCursorPos(1, y0)
+        paint(mon, colors.lightGray)
+        mon.write(short("no turtles yet - start melee.lua on a turtle", width))
+        paint(mon, colors.white)
+    end
+end
+
+local function log_rows(mon, width, y0, y1)
+    local y = y0
+    local first = math.max(1, #events - (y1 - y0 + 1) + 1)
+    for i = first, #events do
+        if y > y1 then break end
+        local e = events[i]
+        mon.setCursorPos(1, y)
+        paint(mon, e.colour or colors.white)
+        mon.write(short(("%s %s"):format(hhmmss(e.at), e.text), width))
+        paint(mon, colors.white)
+        y = y + 1
+    end
+    if y == y0 then
+        mon.setCursorPos(1, y0)
+        paint(mon, colors.lightGray)
+        mon.write(short("no events yet", width))
+        paint(mon, colors.white)
+    end
+end
+
+local function draw_status(entry)
+    local mon, w, h = entry.mon, entry.w, entry.h
+    mon.clear()
+    mon.setCursorPos(1, 1)
+    paint(mon, colors.cyan)
+    mon.write(short(("TURTLE FLEET  base #%d"):format(BASE_ID), w))
+    paint(mon, colors.white)
+    mon.setCursorPos(1, 2)
+    paint(mon, colors.lightGray)
+    mon.write(short(("online %d/%d  selected %s  %s"):format(
+        online_count(), #turtle_ids(),
+        selected and ("#" .. selected) or "-", hhmmss()), w))
+    paint(mon, colors.white)
+
+    local hits = {}
+    fleet_rows(mon, w, 3, math.max(3, h - 1), hits)
+
+    local buttons = {}
+    local labels = {
+        { "HUNT", "hunt" }, { "HOME", "home" }, { "STOP", "stop" },
+        { "STATUS", "status" }, { "SCAN", "scan" },
+    }
+    local x = 1
+    for _, b in ipairs(labels) do
+        local text = "[" .. b[1] .. "]"
+        if x + #text - 1 > w then break end
+        mon.setCursorPos(x, h)
+        paint(mon, colors.lime)
+        mon.write(text)
+        paint(mon, colors.white)
+        buttons[#buttons + 1] = { x1 = x, x2 = x + #text - 1, y = h, action = b[2] }
+        x = x + #text + 1
+    end
+    hitboxes[entry.name] = { rows = hits, buttons = buttons }
+end
+
+local function draw_events(entry)
+    local mon, w, h = entry.mon, entry.w, entry.h
+    mon.clear()
+    mon.setCursorPos(1, 1)
+    paint(mon, colors.cyan)
+    mon.write(short("EVENTS  " .. hhmmss(), w))
+    paint(mon, colors.white)
+    log_rows(mon, w, 2, h)
+    hitboxes[entry.name] = { rows = {}, buttons = {} }
+end
+
+local function draw_combined(entry)
+    local mon, w, h = entry.mon, entry.w, entry.h
+    mon.clear()
+    mon.setCursorPos(1, 1)
+    paint(mon, colors.cyan)
+    mon.write(short(("TURTLE FLEET  base #%d"):format(BASE_ID), w))
+    paint(mon, colors.white)
+    local half = math.max(3, math.floor(h / 2))
+    local hits = {}
+    fleet_rows(mon, w, 2, half, hits)
+    log_rows(mon, w, half + 1, h)
+    hitboxes[entry.name] = { rows = hits, buttons = {} }
+end
+
+function draw_term()
+    term.clear()
+    local w, h = term.getSize()
+    term.setCursorPos(1, 1)
+    paint(term, colors.cyan)
+    term.write(short(("TURTLE BASE #%d"):format(BASE_ID), w))
+    paint(term, colors.white)
+    term.setCursorPos(1, 2)
+    paint(term, colors.lightGray)
+    term.write(short(("online %d/%d  selected %s  %s"):format(
+        online_count(), #turtle_ids(),
+        selected and ("#" .. selected) or "-", hhmmss()), w))
+    paint(term, colors.white)
+
+    local rows = math.max(0, h - 4)
+    local first = math.max(1, #console - rows + 1)
+    local y = 3
+    for i = first, #console do
+        term.setCursorPos(1, y)
+        term.write(short(console[i], w))
+        y = y + 1
+    end
+    term.setCursorPos(1, h)
+    paint(term, colors.lime)
+    term.write("> ")
+    paint(term, colors.white)
+    term.write(short(input, math.max(0, w - 2)))
+    term.setCursorPos(math.min(w, #input + 3), h)
+end
+
+function say(text)
+    console[#console + 1] = tostring(text)
+    while #console > CFG.console_max do table.remove(console, 1) end
+    if draw_term then draw_term() end
+end
+
+function draw_all()
+    hitboxes = {}
+    if #monitors >= 2 then
+        draw_status(monitors[1])
+        draw_events(monitors[2])
+    elseif #monitors == 1 then
+        draw_combined(monitors[1])
+    end
+    if draw_term then draw_term() end
+    dirty = false
+end
+
+local function send_to(id, msg)
+    msg.v = VERSION
+    msg.token = CFG.token
+    msg.base = BASE_ID
+    local ok, err = pcall(rednet.send, id, msg, PROTOCOL)
+    if not ok then
+        log_event("send to #" .. id .. " failed: " .. tostring(err), colors.red)
+        return false
+    end
+    return true
+end
+
+local function command(t, action, args)
+    send_to(t.id, { type = "cmd", action = action, args = args or {} })
+    log_event(("-> #%d %s"):format(t.id, action), colors.lightGray)
+    cue("click")
+end
+
+local function link_to(id)
+    send_to(id, { type = "link", base = BASE_ID })
+end
+
+local function scan()
+    local ok, err = pcall(rednet.broadcast,
+        { type = "link", v = VERSION, token = CFG.token, base = BASE_ID }, PROTOCOL)
+    if ok then
+        log_event("discovery broadcast", colors.lightGray)
+    else
+        log_event("discovery failed: " .. tostring(err), colors.red)
+    end
+end
+
+local function on_status(sender, msg)
+    local t = turtles[sender]
+    local new = not t
+    if new then
+        t = { id = sender, hits = 0 }
+        turtles[sender] = t
+        if not selected then selected = sender end
+    end
+    t.role = msg.role or t.role or "?"
+    t.name = msg.name or t.name
+    t.state = msg.state or t.state
+    t.pos = msg.pos or t.pos
+    t.home = msg.home or t.home
+    t.facing = msg.facing or t.facing
+    t.fuel = tonumber(msg.fuel) or t.fuel
+    t.hits = tonumber(msg.hits) or t.hits or 0
+    t.inv = tonumber(msg.inv) or t.inv
+    t.blocked = tonumber(msg.blocked) or t.blocked
+    t.gps = msg.gps
+    t.last_seen = now()
+    local was_off = t.offline
+    t.offline = false
+
+    if new then
+        log_event(("turtle #%d (%s) linked"):format(sender, t.role), colors.lime)
+        cue("linked")
+        link_to(sender)
+    elseif was_off then
+        log_event(("turtle #%d back online"):format(sender), colors.lime)
+    end
+
+    if t.fuel and t.fuel >= 0 and t.fuel < CFG.alarm_fuel then
+        if not t.low_fuel then
+            t.low_fuel = true
+            log_event(("turtle #%d low fuel: %d"):format(sender, t.fuel), colors.orange)
+            cue("lowfuel")
+        end
+    else
+        t.low_fuel = false
+    end
+    dirty = true
+end
+
+local function on_event(sender, msg)
+    local t = turtles[sender]
+    if t then
+        t.last_seen = now()
+        t.offline = false
+    end
+    log_event(("#%d %s"):format(sender, tostring(msg.text or msg.kind or "event")), msg.colour)
+    cue("event")
+    dirty = true
+end
+
+local function on_message(sender, msg, proto)
+    if proto ~= PROTOCOL or type(msg) ~= "table" then return end
+    if msg.token ~= CFG.token then
+        log_event(("rejected message from #%d (bad token)"):format(sender), colors.red)
+        return
+    end
+    if msg.type == "hello" or msg.type == "status" then
+        on_status(sender, msg)
+    elseif msg.type == "event" then
+        on_event(sender, msg)
+    elseif msg.type == "ack" then
+        log_event(("#%d ack %s"):format(sender, tostring(msg.cmd or "?")), colors.lightGray)
+    end
+    draw_all()
+end
+
+local function print_report()
+    if not printer then fail("no printer attached") end
+    if not printer.newPage() then fail("printer needs paper and ink") end
+    printer.setPageTitle("Turtle fleet")
+    local w, h = printer.getPageSize()
+    local y = 1
+    local function line(text)
+        if y > h then return false end
+        printer.setCursorPos(1, y)
+        printer.write(short(text, w))
+        y = y + 1
+        return true
+    end
+    line(("Turtle fleet report  base #%d"):format(BASE_ID))
+    line(("printed %s"):format(hhmmss()))
+    line("")
+    local ids = turtle_ids()
+    if #ids == 0 then line("no turtles registered") end
+    for _, id in ipairs(ids) do
+        local t = turtles[id]
+        local online = is_online(t)
+        line(("#%d %s %s"):format(id, tostring(t.role or "?"),
+            online and tostring(t.state or "?") or "OFFLINE"))
+        line(("  pos %s  home %s  fuel %s"):format(
+            pos_str(t.pos), pos_str(t.home), tostring(t.fuel or "?")))
+        line(("  hits %d  inv %s  blocked %s  seen %s"):format(
+            tonumber(t.hits) or 0, tostring(t.inv or "?"),
+            tostring(t.blocked or "?"), online and age_str(now() - t.last_seen) or "-"))
+        line("")
+    end
+    line("Recent events:")
+    local first = math.max(1, #events - 10)
+    for i = first, #events do
+        if not line(("%s %s"):format(hhmmss(events[i].at), events[i].text)) then break end
+    end
+    if not printer.endPage() then fail("could not finish the page") end
+    say("report printed")
+end
+
+local function run_command(cmd, words)
+    if cmd == "help" then
+        say("list | select <id> | scan")
+        say("hunt/home/stop/status [id]")
+        say("goto <x> <y> <z> [id]")
+        say("sethome/drop/refuel/clearmap [id]")
+        say("relay <side> on|off|status | report")
+        say("sound <name> | save/load/clear/quit")
+    elseif cmd == "list" then
+        local ids = turtle_ids()
+        if #ids == 0 then say("no turtles yet - run melee.lua on one") end
+        for _, id in ipairs(ids) do
+            local t = turtles[id]
+            local online = is_online(t)
+            say(("#%d %s %s %s F%s H%d %s"):format(
+                id, tostring(t.role or "?"),
+                online and tostring(t.state or "?") or "OFF",
+                pos_str(t.pos), tostring(t.fuel or "?"),
+                tonumber(t.hits) or 0,
+                online and age_str(now() - t.last_seen) or "-"))
+        end
+    elseif cmd == "select" then
+        local id = tonumber(words[2])
+        if id and turtles[id] then
+            selected = id
+            say("selected #" .. id)
+        else
+            say("usage: select <id> (list shows ids)")
+        end
+    elseif cmd == "hunt" or cmd == "home" or cmd == "stop"
+        or cmd == "status" or cmd == "sethome" or cmd == "drop"
+        or cmd == "refuel" or cmd == "clearmap" then
+        local t = target_of(words[2])
+        command(t, cmd)
+        say(("%s -> #%d"):format(cmd, t.id))
+    elseif cmd == "goto" then
+        local x, y, z = tonumber(words[2]), tonumber(words[3]), tonumber(words[4])
+        if not (x and y and z) then
+            say("usage: goto <x> <y> <z> [id]")
+            return
+        end
+        local t = target_of(words[5])
+        command(t, "goto", { x = x, y = y, z = z })
+        say(("goto #%d -> %d,%d,%d"):format(t.id, x, y, z))
+    elseif cmd == "relay" then
+        if not relay then say("no redstone relay attached"); return end
+        local side, action = words[2], words[3]
+        local valid = { top = 1, bottom = 1, left = 1, right = 1, front = 1, back = 1 }
+        if not side then
+            for _, s in ipairs({ "top", "bottom", "left", "right", "front", "back" }) do
+                local ok1, out = pcall(relay.getOutput, s)
+                local ok2, inn = pcall(relay.getInput, s)
+                say(("%s out=%s in=%s"):format(s,
+                    ok1 and tostring(out) or "?", ok2 and tostring(inn) or "?"))
+            end
+        elseif not valid[side] then
+            say("side: top/bottom/left/right/front/back")
+        elseif not action or action == "status" then
+            local ok1, out = pcall(relay.getOutput, side)
+            local ok2, inn = pcall(relay.getInput, side)
+            say(("%s out=%s in=%s"):format(side,
+                ok1 and tostring(out) or "?", ok2 and tostring(inn) or "?"))
+        elseif action == "on" or action == "off" then
+            local ok, err = pcall(relay.setOutput, side, action == "on")
+            if ok then say(("relay %s %s"):format(side, action))
+            else say("relay error: " .. tostring(err)) end
+        else
+            say("usage: relay <side> on|off|status")
+        end
+    elseif cmd == "report" then
+        print_report()
+    elseif cmd == "sound" then
+        local name = words[2] or "minecraft:block.note_block.pling"
+        play(name, tonumber(words[3]) or 1, tonumber(words[4]) or 1)
+        say("sound: " .. name)
+    elseif cmd == "save" then
+        save_state()
+    elseif cmd == "load" then
+        if load_state() then say("state loaded") else say("no saved state") end
+        draw_all()
+    elseif cmd == "scan" then
+        scan()
+        say("discovery broadcast")
+    elseif cmd == "clear" then
+        events = {}
+        say("event log cleared")
+        draw_all()
+    elseif cmd == "quit" then
+        error("QUIT", 0)
+    else
+        say("unknown command - try help")
+    end
+end
+
+local function handle_touch(side, x, y)
+    local box = hitboxes[side]
+    if not box then return end
+    for _, row in ipairs(box.rows or {}) do
+        if row.y == y then
+            selected = row.id
+            say("selected #" .. row.id)
+            draw_all()
+            return
+        end
+    end
+    for _, button in ipairs(box.buttons or {}) do
+        if y == button.y and x >= button.x1 and x <= button.x2 then
+            if button.action == "scan" then
+                execute("scan")
+            elseif selected then
+                execute(button.action .. " " .. selected)
+            else
+                say("select a turtle first")
+            end
+            return
+        end
+    end
+end
+
+function execute(line)
+    line = tostring(line or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if line == "" then return end
+    say("> " .. line)
+    local words = {}
+    for w in line:gmatch("%S+") do words[#words + 1] = w end
+    local ok, err = pcall(run_command, words[1]:lower(), words)
+    if not ok then
+        if tostring(err) == "QUIT" then error(err, 0) end
+        say("error: " .. tostring(err))
+    end
+    draw_all()
+end
+
+local function tick()
+    local t = now()
+    for _, turtle in pairs(turtles) do
+        if not turtle.offline and t - turtle.last_seen > CFG.offline_after then
+            turtle.offline = true
+            log_event(("#%d offline"):format(turtle.id), colors.red)
+            cue("offline")
+            dirty = true
+        end
+    end
+    if dirty and t - last_save >= CFG.save_every then
+        save_state(true)
+    end
+    draw_all()
+end
+
+local function main()
+    discover()
+    local opened = open_modems()
+    load_state()
+    draw_all()
+    if opened == 0 then
+        say("no modem found - open a modem to talk to turtles")
+    else
+        say(("modems open: %d"):format(opened))
+    end
+    log_event(("base #%d online"):format(BASE_ID), colors.lime)
+    scan()
+    draw_all()
+
+    os.startTimer(CFG.refresh)
+    local ok, err = pcall(function()
+        while true do
+            local event, a, b, c = os.pullEvent()
+            if event == "rednet_message" then
+                on_message(a, b, c)
+            elseif event == "monitor_touch" then
+                handle_touch(a, b, c)
+            elseif event == "char" then
+                input = input .. a
+                draw_term()
+            elseif event == "paste" then
+                input = input .. a
+                draw_term()
+            elseif event == "key" then
+                if a == keys.enter then
+                    local line = input
+                    input = ""
+                    execute(line)
+                elseif a == keys.backspace then
+                    input = input:sub(1, -2)
+                    draw_term()
+                end
+            elseif event == "timer" then
+                tick()
+                os.startTimer(CFG.refresh)
+            elseif event == "peripheral" or event == "peripheral_detach"
+                or event == "monitor_resize" or event == "term_resize" then
+                discover()
+                open_modems()
+                draw_all()
+            end
+        end
+    end)
+
+    save_state(true)
+    if ok then
+        print("controller stopped")
+    elseif tostring(err) == "QUIT" then
+        print("saved; bye")
+    else
+        print("stopped: " .. tostring(err))
+    end
+end
+
+main()

@@ -1,8 +1,7 @@
 # ComputerCraft turtles
 
-CC:Tweaked turtle programs for Minecraft. Right now: a wheat farm turtle for a
-4 x 10 field that harvests, replants, dumps the crop into one chest and refuels
-from another, and a quarry miner that clears a configurable grid below itself.
+CC:Tweaked turtle programs for Minecraft: a wheat farm, a quarry miner, and a
+base controller with an advanced wireless melee turtle.
 
 ## Install on a computer or turtle
 
@@ -18,6 +17,8 @@ After that, `sync` keeps itself and everything else current:
 sync <file> [local name]   -- any file in the repo, with or without .lua
 sync farmer                -- ./farmer.lua
 sync miner                 -- ./miner.lua
+sync controller            -- ./controller.lua (the base station)
+sync melee                 -- ./melee.lua (the melee turtle)
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -32,9 +33,11 @@ terminal it says whether the file was installed, updated or already current.
 
 | File                 | What it is                                                     |
 | -------------------- | -------------------------------------------------------------- |
-| `farmer.lua`         | The wheat farm turtle.                                         |
-| `miner.lua`          | The quarry miner: seals fluids, re-checks falls, retreats safely. |
-| `sync`               | Installer/updater: `sync <file> [local name]`.                 |
+| `farmer.lua`         | The wheat farm turtle.                                          |
+| `miner.lua`          | The quarry miner (seals fluids, re-checks falls, retreats).     |
+| `controller.lua`     | Base station: monitors, rednet, speakers, relay, printer, disk. |
+| `melee.lua`          | Advanced wireless melee turtle: GPS home, A*, hunting.          |
+| `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
 
@@ -387,6 +390,169 @@ same `quarry:` line and stop over and over, a startup wrapper is relaunching the
 miner (and may be the thing clearing the screen): fix the wrapper or the block,
 whichever applies.
 
+## Base station
+
+`controller.lua` is the fleet console. It needs a computer with a **wireless
+modem** (a wired modem is opened too, for local turtles); everything else is
+detected if present:
+
+* one or two **monitors** - the largest shows the fleet, the second the event log;
+  with one it splits. Advanced touch monitors get clickable rows and a
+  `[HUNT] [HOME] [STOP] [STATUS] [SCAN]` footer. The terminal is always the
+  command console.
+* **speakers** - a cue when a turtle links, when it is low on fuel, on a command
+  and on an event. `sound <name>` tests one.
+* a **redstone relay** - `relay <side> on|off|status`; sides are the relay's own
+  `top/bottom/left/right/front/back`.
+* a **disk drive** - the registry (`controller-data.json`) is written locally and
+  copied to the inserted disk on every save.
+* a **printer** - `report` prints the fleet and the last events; it needs paper
+  and ink.
+
+Install and run:
+
+```lua
+sync controller
+controller
+```
+
+Commands:
+
+```
+help
+list                     show every known turtle
+select <id>              choose the default target
+hunt [id]                start hunting
+home [id]                return to its home
+stop [id]                stop where it is
+status [id]              ask for a status update now
+goto <x> <y> <z> [id]    navigate to a GPS position
+sethome [id]             make the turtle's current position its home
+drop [id]                go home and empty loot into the chest in front
+refuel [id]              go home and refuel from the chest/inventory
+clearmap [id]            forget remembered obstacles
+scan                     broadcast a discovery/link request
+relay <side> on|off|status
+report                   print a fleet report
+sound <name> [volume] [pitch]
+save / load              registry to/from controller-data.json and the disk
+clear                    clear the event log
+quit
+```
+
+`CFG.token` in `controller.lua` and `melee.lua` is a shared secret: commands and
+telemetry with the wrong token are ignored. Change it in both files on a server
+with other players. `CFG.alarm_fuel` (default 100) is the low-fuel warning
+level. `CFG.offline_after` marks a turtle offline after 30 seconds without a
+message.
+
+The base writes `/controller-data.json` and, when a data disk is mounted, a copy
+to the disk. It loads the local file first and falls back to the disk. The
+monitors are read-only on normal monitors; touch is only available on advanced
+ones, so the terminal commands are the reliable interface.
+
+## Melee turtle
+
+`melee.lua` is for an **advanced wireless melee turtle** with a sword upgrade
+and a wireless modem. A GPS tower must be in range (four satellites). Park it on
+the spot that should be **home**, facing the chest you want `drop`/`refuel` to
+use, then:
+
+```lua
+sync melee
+melee
+```
+
+On the first run it takes a GPS fix, records the position and facing in
+`melee-state.json`, and broadcasts a hello. The base links automatically (or
+`scan` on the base); the turtle then waits for commands. `CFG.auto_hunt = true`
+starts hunting on boot instead.
+
+### Home and navigation
+
+* **home** is a GPS position plus a facing. The first run sets it; `sethome` on
+  the base (or after moving the turtle) updates it. It persists.
+* **facing** is calibrated by moving one cell forward/back and comparing GPS
+  fixes. If both cells are blocked (a chest in front and a wall behind), set
+  `CFG.facing` and the turtle uses that.
+* **obstacle memory**: when a move is refused by a solid block, the cell is added
+  to a persistent blocked map (`melee-state.json`, capped at `CFG.max_blocked`).
+  A* plans around those cells; `clearmap` forgets them if the world changed.
+* **The A-star planner** searches a bounded box (`CFG.plan_margin`) around each
+  leg, with horizontal moves cost 1 and vertical moves cost 2, so it walks around
+  a house before it flies over one. `CFG.max_climb` is the highest above home it
+  will fly. Long `goto`s are broken into `CFG.plan_step` legs.
+* It **never digs**. A wall stays a wall; if no path exists it reports
+  `stuck`/`no path` and goes idle rather than damaging the base.
+* GPS is corrected every `CFG.gps_every` moves; if a fix is unavailable it keeps
+  dead reckoning and reports `gps=false`.
+
+### Hunting
+
+`hunt` picks random waypoints within `CFG.radius` of home, plans to each one, and
+attacks at every step (and a four-way plus up/down scan every `CFG.scan_every`
+moves). A move refused by an *entity* (the cell is air but movement fails) is
+answered by attacking in that direction and retrying. It counts `hits`; actual
+drops stay in its inventory and are reported as `inv`.
+
+It returns home when fuel drops below `CFG.fuel_reserve` (80) or fewer than
+`CFG.slot_margin` (2) inventory slots are free, and reports `returning`. At home
+`drop`/`refuel` face `home.facing`: put a chest there if you want automatic loot
+and coal handling. `drop` keeps coal/charcoal; `refuel` burns fuel items in the
+inventory or sucks coal from the chest.
+
+Commands accepted: `hunt`, `home`, `stop`, `status`, `goto <x> <y> <z>`,
+`sethome`, `drop`, `refuel`, `clearmap`, `link`. The turtle writes
+`melee.log` and `melee-state.json`; the first is the full command/state history
+and the second is home/facing/base/blocked cells.
+
+Tuning at the top of `melee.lua`:
+
+```lua
+local CFG = {
+    token        = "turtlenet",  -- must match controller.lua
+    radius       = 16,           -- hunt waypoints stay this close to home
+    plan_step    = 10,           -- longest leg of a long goto
+    plan_margin  = 8,            -- cells A* explores around a leg
+    max_climb    = 6,            -- highest above home it will fly
+    gps_every    = 8,            -- moves between GPS corrections
+    heartbeat    = 5,            -- seconds between status reports
+    scan_every   = 3,            -- moves between attack scans
+    fuel_reserve = 80,           -- return home below this
+    slot_margin  = 2,            -- return home when fewer slots are free
+    attack_tries = 6,            -- attacks before giving up on an entity
+    auto_hunt    = false,        -- start hunting on boot
+}
+```
+
+### Turtle protocol
+
+The base and every turtle speak rednet on `PROTOCOL = "turtlenet"`. Every
+message carries `v`, `token`, `id`, `role` and `name`:
+
+* turtle -> base: `hello`/`status` with `state`, `pos`, `home`, `facing`, `fuel`,
+  `hits`, `inv`, `blocked`, `gps`; or `event` with `kind`/`text`.
+* base -> turtle: `link` (adopt this base) or `cmd` with `action`/`args`.
+* A turtle broadcasts hello until it gets a link, then reports to that base
+  every `heartbeat`.
+
+To add another turtle type (a mining turtle, a builder), give it the same
+hello/status/event poll and command handler; the base lists it by role and can
+send the common commands. The base stores the fleet in `controller-data.json`.
+
+### If it doesn't work
+
+| Symptom | Check |
+| --- | --- |
+| base says `no modem found` | attach/open a wireless modem; the base opens every modem it finds |
+| base shows a turtle as offline | the turtle's wireless modem, the `CFG.token` in both files, and that `melee` is running |
+| turtle `no GPS fix` | the GPS tower has four satellites and the wireless modem is open; `gps.locate 2` on the turtle should return a position |
+| turtle `cannot determine facing` | give it one free cell in front or behind at startup, or set `CFG.facing` |
+| turtle `stuck` / `no path` | `clearmap` after the world changed, `sethome`, or raise `CFG.max_climb`/`radius` |
+| `no chest in front` on drop/refuel | place a chest where the turtle faces at home, then `sethome` to record the facing |
+| a base monitor is blank | normal monitors have no touch; the terminal commands always work; check the `peripheral` events/connection |
+| base does not see a wired turtle | both modems are opened automatically; check the wired network and `rednet.open` |
+
 ## Emulator check
 
 The `emulator-test/` folder has a farmer world file (a 4 x 10 ripe wheat
@@ -462,3 +628,20 @@ All of these passed:
   final inventory just the seal reserve;
 * unique ores plus water, and unique ores plus bedrock: rescues and hazards
   interact correctly.
+
+`controller.lua` and `melee.lua` were checked against their own Lua 5.4 stub
+harnesses:
+
+* base: a hello/status, `hunt`, `relay top on`, `report`, `save` and `quit` were
+  scripted. The harness saw the link and hunt commands, the discovery broadcast,
+  a printed page, the relay turning on, six speaker cues, 16 monitor draws, and
+  both `controller-data.json` and the disk copy; the registry kept the hunting
+  status and the base exited cleanly;
+* melee `goto`: a walled world with a mob, a `goto` behind the wall, then `home`.
+  It killed the mob, remembered the wall, took 32 moves, saved the blocked map
+  and returned home;
+* melee `hunt`: the same world with a `hunt` command and a `home` after three
+  reports; 222 moves, home again, and it never entered a wall cell.
+
+The craftos-mcp world file in `emulator-test/` is still the farm; the base and
+melee are covered by the stub harnesses rather than that emulator.

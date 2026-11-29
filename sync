@@ -9,6 +9,9 @@
 -- so a program can be installed under a different name:
 --
 --   sync farmer            -> ./farmer.lua
+--   sync miner             -> ./miner.lua
+--   sync controller        -> ./controller.lua
+--   sync melee             -> ./melee.lua
 --   sync farmer startup    -> ./startup
 --   sync old/farmer-v1     -> ./farmer-v1.lua
 --   sync README.md         -> ./README.md
@@ -197,6 +200,9 @@ local function usage()
     print("  [local name] saves it under a different name")
     print("")
     print("  sync farmer            -> ./farmer.lua")
+    print("  sync miner             -> ./miner.lua")
+    print("  sync controller        -> ./controller.lua")
+    print("  sync melee             -> ./melee.lua")
     print("  sync farmer startup    -> ./startup")
     print("  sync old/farmer-v1     -> ./farmer-v1.lua")
     print("  sync README.md         -> ./README.md")
