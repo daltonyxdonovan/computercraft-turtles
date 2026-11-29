@@ -50,10 +50,12 @@ terminal it says whether the file was installed, updated or already current.
 
 ## The shared library
 
-`lib/nav.lua` (position and navigation) and `lib/link.lua` (the base protocol) are
-used by every turtle, so run `sync lib` once per computer before syncing a program.
-Loading is idempotent: `init()` resets everything, so a turtle that runs two
-programs in one shell session cannot inherit the first one's state.
+`lib/link.lua` (the base protocol) is used by every program, and `lib/nav.lua`
+(position and navigation) by the farmer and the miner - melee keeps its own copy of
+that side, which is where `nav.lua` was extracted from. Run `sync lib` once per
+computer before syncing a program. Loading is idempotent: `init()` resets
+everything, so a turtle that runs two programs in one shell session cannot inherit
+the first one's state.
 
 `nav` owns the position. It counts every move it makes and only takes a GPS fix
 that agrees with that count, so a jumpy, offset or ambiguous tower cannot drag it
