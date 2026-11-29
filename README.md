@@ -88,6 +88,11 @@ link.fatal("no seeds in the chest")      -- reports, then error()s
 `ok`/`info`/`warn`/`bad`; `navcheck` prints them. Run it on a turtle that is
 misbehaving, or `navcheck link` to also prove the base can hear it.
 
+Every command a turtle hears is written to its log, with its action. A command
+from a computer that is *not* the base - the case that looks exactly like a working
+link, because statuses are broadcast - is logged and counted, and `link.check()`
+reports it, rather than being ignored in silence.
+
 ## Farm setup
 
 Park the turtle on the field's own **starting cell** - the corner with the

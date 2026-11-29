@@ -68,6 +68,31 @@ local function paint(target, colour)
     if colour then pcall(target.setTextColour, colour) end
 end
 
+-- Draw one line, but only when it has actually changed. A busy base used to clear
+-- and rewrite both monitors on every message and every second, and a full repaint
+-- is what reads as a flicker. Each target keeps the last line it was given.
+local function draw_line(entry, y, colour, text)
+    entry.drawn = entry.drawn or {}
+    text = short(text or "", entry.w)
+    if entry.drawn[y] == text then return end
+    local mon, old = entry.mon, entry.drawn[y]
+    entry.drawn[y] = text
+    mon.setCursorPos(1, y)
+    if colour then paint(mon, colour) end
+    if old and #old > #text then
+        mon.write(text .. string.rep(" ", #old - #text))   -- wipe what was there
+    else
+        mon.write(text)
+    end
+    if colour then paint(mon, colors.white) end
+end
+
+-- Everything must be written again: the first draw, or after a resize.
+local function reset_target(entry)
+    entry.mon.clear()
+    entry.drawn = {}
+end
+
 -- Monitors are touch screens only when they are advanced ones: those report
 -- colour, plain monitors do not. Used so we never draw buttons nobody can press.
 local function touch_capable(entry)
@@ -127,6 +152,7 @@ local function discover()
     for _, m in ipairs(monitors) do
         pcall(m.mon.setTextScale, CFG.monitor_scale)
         m.w, m.h = m.mon.getSize()
+        m.drawn = nil            -- a resize wipes it: the next draw rewrites all
     end
 end
 
@@ -413,7 +439,8 @@ local function fleet_text(columns, gap, marker, cells)
     return (line:gsub("%s+$", ""))
 end
 
-local function fleet_rows(mon, width, y0, y1, hits)
+local function fleet_rows(entry, y0, y1, hits)
+    local width = entry.w
     local ids = turtle_ids()
     local columns, gap = {}, FLEET_GAP_MIN
     if #ids > 0 then columns, gap = fleet_layout(ids, width) end
@@ -422,10 +449,7 @@ local function fleet_rows(mon, width, y0, y1, hits)
     if #columns > 0 and y <= y1 then                -- the header row
         local heads = {}
         for i, column in ipairs(columns) do heads[i] = column.head end
-        mon.setCursorPos(1, y)
-        paint(mon, colors.lightGray)
-        mon.write(short(fleet_text(columns, gap, " ", heads), width))
-        paint(mon, colors.white)
+        draw_line(entry, y, colors.lightGray, fleet_text(columns, gap, " ", heads))
         y = y + 1
     end
 
@@ -437,59 +461,52 @@ local function fleet_rows(mon, width, y0, y1, hits)
         for i, column in ipairs(columns) do
             cells[i] = fleet_cell(column.key, t, id, online)
         end
-        mon.setCursorPos(1, y)
-        paint(mon, online and (selected == id and colors.yellow or colors.white) or colors.red)
-        mon.write(short(fleet_text(columns, gap, selected == id and ">" or " ", cells), width))
-        paint(mon, colors.white)
+        local chosen = selected == id
+        draw_line(entry, y,
+            online and (chosen and colors.yellow or colors.white) or colors.red,
+            fleet_text(columns, gap, chosen and ">" or " ", cells))
         hits[#hits + 1] = { y = y, id = id }
         y = y + 1
     end
 
-    if y == y0 then
-        mon.setCursorPos(1, y0)
-        paint(mon, colors.lightGray)
-        mon.write(short(width >= 42 and "no turtles yet - start melee.lua on a turtle"
-            or "no turtles yet", width))
-        paint(mon, colors.white)
+    -- blank the rest of the table so a turtle that went away leaves nothing behind
+    while y <= y1 and entry.drawn[y] do
+        draw_line(entry, y, colors.white, "")
+        y = y + 1
+    end
+
+    if #ids == 0 then
+        draw_line(entry, y0, colors.lightGray, width >= 42
+            and "no turtles yet - start melee.lua on a turtle" or "no turtles yet")
     end
 end
 
-local function log_rows(mon, width, y0, y1)
+local function log_rows(entry, y0, y1)
     local y = y0
     local first = math.max(1, #events - (y1 - y0 + 1) + 1)
     for i = first, #events do
         if y > y1 then break end
         local e = events[i]
-        mon.setCursorPos(1, y)
-        paint(mon, e.colour or colors.white)
-        mon.write(short(e.text, width))
-        paint(mon, colors.white)
+        draw_line(entry, y, e.colour or colors.white, e.text)
         y = y + 1
     end
-    if y == y0 then
-        mon.setCursorPos(1, y0)
-        paint(mon, colors.lightGray)
-        mon.write(short("no events yet", width))
-        paint(mon, colors.white)
+    while y <= y1 and entry.drawn[y] do
+        draw_line(entry, y, colors.white, "")
+        y = y + 1
     end
+    if #events == 0 then draw_line(entry, y0, colors.lightGray, "no events yet") end
 end
 
 local function draw_status(entry)
-    local mon, w, h = entry.mon, entry.w, entry.h
-    mon.clear()
-    mon.setCursorPos(1, 1)
-    paint(mon, colors.cyan)
-    mon.write(short(status_title(w), w))
-    paint(mon, colors.white)
-    mon.setCursorPos(1, 2)
-    paint(mon, colors.lightGray)
-    mon.write(short(fleet_info(w), w))
-    paint(mon, colors.white)
+    local w, h = entry.w, entry.h
+    if not entry.drawn then reset_target(entry) end
+    draw_line(entry, 1, colors.cyan, status_title(w))
+    draw_line(entry, 2, colors.lightGray, fleet_info(w))
 
     local touch = touch_capable(entry)
     local hits = {}
     -- keep the bottom row free for the button strip on a touch screen
-    fleet_rows(mon, w, 3, touch and math.max(3, h - 1) or h, hits)
+    fleet_rows(entry, 3, touch and math.max(3, h - 1) or h, hits)
 
     local buttons = {}
     if touch then
@@ -497,73 +514,67 @@ local function draw_status(entry)
             { "HUNT", "hunt" }, { "HOME", "home" }, { "STOP", "stop" },
             { "STATUS", "status" }, { "SCAN", "scan" },
         }
-        local x = 1
+        local parts, x = {}, 1
         for _, b in ipairs(labels) do
             local text = "[" .. b[1] .. "]"
             if x + #text - 1 > w then break end
-            mon.setCursorPos(x, h)
-            paint(mon, colors.lime)
-            mon.write(text)
-            paint(mon, colors.white)
+            parts[#parts + 1] = text
             buttons[#buttons + 1] = { x1 = x, x2 = x + #text - 1, y = h, action = b[2] }
             x = x + #text + 1
         end
+        draw_line(entry, h, colors.lime, table.concat(parts, " "))
     end
     hitboxes[entry.name] = { rows = touch and hits or {}, buttons = buttons }
 end
 
 local function draw_events(entry)
-    local mon, w, h = entry.mon, entry.w, entry.h
-    mon.clear()
-    mon.setCursorPos(1, 1)
-    paint(mon, colors.cyan)
-    mon.write(short("EVENTS", w))
-    paint(mon, colors.white)
-    log_rows(mon, w, 2, h)
+    if not entry.drawn then reset_target(entry) end
+    draw_line(entry, 1, colors.cyan, "EVENTS")
+    log_rows(entry, 2, entry.h)
     hitboxes[entry.name] = { rows = {}, buttons = {} }
 end
 
 local function draw_combined(entry)
-    local mon, w, h = entry.mon, entry.w, entry.h
-    mon.clear()
-    mon.setCursorPos(1, 1)
-    paint(mon, colors.cyan)
-    mon.write(short(status_title(w), w))
-    paint(mon, colors.white)
-    local half = math.max(3, math.floor(h / 2))
+    if not entry.drawn then reset_target(entry) end
+    draw_line(entry, 1, colors.cyan, status_title(entry.w))
+    local half = math.max(3, math.floor(entry.h / 2))
     local hits = {}
-    fleet_rows(mon, w, 2, half, hits)
-    log_rows(mon, w, half + 1, h)
+    fleet_rows(entry, 2, half, hits)
+    log_rows(entry, half + 1, entry.h)
     hitboxes[entry.name] = { rows = touch_capable(entry) and hits or {}, buttons = {} }
 end
 
+local term_cache = { mon = term }
+
 function draw_term()
-    term.clear()
     local w, h = term.getSize()
-    term.setCursorPos(1, 1)
-    paint(term, colors.cyan)
-    term.write(short(("TURTLE BASE #%d"):format(BASE_ID), w))
-    paint(term, colors.white)
-    term.setCursorPos(1, 2)
-    paint(term, colors.lightGray)
-    term.write(short(("online %d/%d  selected %s  %s"):format(
-        online_count(), #turtle_ids(),
-        selected and label_of(selected) or "-", hhmmss()), w))
-    paint(term, colors.white)
+    if term_cache.w ~= w or term_cache.h ~= h then
+        term_cache.drawn = nil                 -- resized: write it all again
+    end
+    term_cache.w, term_cache.h = w, h
+    if not term_cache.drawn then
+        term.clear()
+        term_cache.drawn = {}
+    end
+
+    draw_line(term_cache, 1, colors.cyan, ("TURTLE BASE #%d"):format(BASE_ID))
+    draw_line(term_cache, 2, colors.lightGray,
+        ("online %d/%d  selected %s  %s"):format(online_count(), #turtle_ids(),
+            selected and label_of(selected) or "-", hhmmss()))
 
     local rows = math.max(0, h - 4)
     local first = math.max(1, #console - rows + 1)
     local y = 3
     for i = first, #console do
-        term.setCursorPos(1, y)
-        term.write(short(console[i], w))
+        draw_line(term_cache, y, colors.white, console[i])
         y = y + 1
     end
-    term.setCursorPos(1, h)
-    paint(term, colors.lime)
-    term.write("> ")
-    paint(term, colors.white)
-    term.write(short(input, math.max(0, w - 2)))
+    while y <= h - 1 and term_cache.drawn[y] do
+        draw_line(term_cache, y, colors.white, "")
+        y = y + 1
+    end
+
+    draw_line(term_cache, h, colors.lime, "> " .. short(input, math.max(0, w - 2)))
     term.setCursorPos(math.min(w, #input + 3), h)
 end
 

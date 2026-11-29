@@ -287,6 +287,20 @@ local function face(dir)
 end
 nav.face = face
 
+-- Turn the turtle through here: turning it directly would leave our facing stale,
+-- and a stale facing makes every route wrong.
+local function turn(way)
+    if way == "left" then
+        turtle.turnLeft()
+        facing = LEFT[facing] or facing
+    else
+        turtle.turnRight()
+        facing = RIGHT[facing] or facing
+    end
+    return facing
+end
+nav.turn = turn
+
 local function at(cell)
     return pos ~= nil and cell ~= nil and pos.x == cell.x and pos.y == cell.y
         and pos.z == cell.z

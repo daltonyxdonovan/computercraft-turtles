@@ -41,7 +41,7 @@ local CFG = {
 local base_id, state = nil, "idle"
 local last_report, last_poll = 0, 0
 local stop_requested = false
-local sent, got, refused, token_seen = 0, 0, 0, 0
+local sent, got, refused, token_seen, wrong_base = 0, 0, 0, 0, 0
 local modems = { wireless = 0, wired = 0 }
 local started, start_note = false, nil
 local log_fn = nil
@@ -101,7 +101,7 @@ local function init(opts)
     base_id, state = nil, "idle"
     last_report, last_poll = 0, 0
     stop_requested = false
-    sent, got, refused, token_seen = 0, 0, 0, 0
+    sent, got, refused, token_seen, wrong_base = 0, 0, 0, 0, 0
     started, start_note = false, nil
     log_fn = CFG.on_log
     modems = { wireless = 0, wired = 0, sides = {} }
@@ -169,7 +169,7 @@ link.state = set_state
 link.get_state = function() return state end
 link.base = function() return base_id end
 link.stop_requested = function() return stop_requested end
-link.counts = function() return sent, got, refused, token_seen end
+link.counts = function() return sent, got, refused, token_seen, wrong_base end
 link.modems = function() find_modems(); return modems end
 -- ---------------------------------------------------------------------------
 -- Commands from the base
@@ -177,6 +177,7 @@ link.modems = function() find_modems(); return modems end
 local function command(msg)
     local action = tostring(msg.action or "")
     got = got + 1
+    log("command " .. action)              -- so the turtle's own log shows what it heard
     if action == "status" then
         report()
     elseif action == "stop" then
@@ -223,9 +224,14 @@ local function poll()
         if proto ~= PROTOCOL or type(msg) ~= "table" then
             -- not a turtlenet message: nothing to say
         elseif msg.token ~= CFG.token then
-            -- everything is ignored, but count it: this is almost always a token
-            -- that does not match controller.lua, and silence is how that hides
+            -- everything is ignored, but count it and say so once: this is almost
+            -- always a token that does not match controller.lua, and silence is
+            -- exactly how that hides
             token_seen = token_seen + 1
+            if token_seen == 1 then
+                log("a message arrived with a different token - controller.lua and"
+                    .. " this turtle must use the same one")
+            end
         elseif msg.type == "link" then
             local new_base = tonumber(msg.base) or sender
             if new_base then
@@ -238,9 +244,23 @@ local function poll()
         elseif msg.type == "cmd" then
             if not base_id then
                 base_id = sender
-                log(("base #%d linked (by command)"):format(sender))
+                log(("base #%d linked (by a command)"):format(sender))
             end
-            if sender == base_id then command(msg) end
+            if sender == base_id then
+                command(msg)
+            else
+                -- A command from something that is not our base. Ignoring these in
+                -- silence is how "the base sent home and nothing happened" hides:
+                -- a stale or wrong base id looks exactly like a working link,
+                -- because our statuses still go out (they are broadcast).
+                wrong_base = wrong_base + 1
+                log(("command %s from #%d IGNORED: my base is #%d")
+                    :format(tostring(msg.action), sender, base_id or 0))
+                if wrong_base == 1 then
+                    event("error", ("ignored a command from #%d: I am linked to #%d")
+                        :format(sender, base_id or 0))
+                end
+            end
         end
     end
 end
@@ -312,6 +332,11 @@ local function check()
         add("ok", ("linked to base #%d"):format(base_id))
     else
         add("warn", "no base has linked yet (run 'scan' on the base)")
+    end
+    if wrong_base > 0 then
+        add("bad", ("%d commands came from a different computer and were ignored")
+            :format(wrong_base))
+        add("info", "if the base was replaced, run 'sync' and reboot this turtle")
     end
     if sent == 0 then add("warn", "nothing has been sent yet") end
     if refused > 0 then
