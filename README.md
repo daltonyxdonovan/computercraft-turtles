@@ -401,9 +401,10 @@ be on the computer or a wired-exposed block. Once a modem is on the computer,
 everything else is detected if present:
 
 * one or two **monitors** - the largest shows the fleet, the second the event log;
-  with one it splits. Advanced touch monitors get clickable rows and a
-  `[HUNT] [HOME] [STOP] [STATUS] [SCAN]` footer. The terminal is always the
-  command console.
+  with one it splits. Only **advanced** monitors are touch screens: they get
+  clickable rows and a `[HUNT] [HOME] [STOP] [STATUS] [SCAN]` footer (as many as
+  fit the width - a single block, 15 columns at scale 0.5, fits two). The
+  terminal is always the command console.
 * **speakers** - a cue when a turtle links, when it is low on fuel, on a command
   and on an event. `sound <name>` tests one.
 * a **redstone relay** - `relay <side> on|off|status`; sides are the relay's own
@@ -452,8 +453,8 @@ level. `CFG.offline_after` marks a turtle offline after 30 seconds without a
 message.
 
 The base writes `/controller-data.json` and, when a data disk is mounted, a copy
-to the disk. It loads the local file first and falls back to the disk. The
-monitors are read-only on normal monitors; touch is only available on advanced
+to the disk. It loads the local file first and falls back to the disk. Normal
+monitors are display-only and get no footer; touch is only available on advanced
 ones, so the terminal commands are the reliable interface.
 
 ## Melee turtle

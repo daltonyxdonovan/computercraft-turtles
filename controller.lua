@@ -68,6 +68,30 @@ local function paint(target, colour)
     if colour then pcall(target.setTextColour, colour) end
 end
 
+-- Monitors are touch screens only when they are advanced ones: those report
+-- colour, plain monitors do not. Used so we never draw buttons nobody can press.
+local function touch_capable(entry)
+    if type(entry.mon.isColour) ~= "function" then return false end
+    local ok, colour = pcall(entry.mon.isColour)
+    return ok and colour == true
+end
+
+-- The header has to fit the monitor: a single block at scale 0.5 is only 15
+-- characters wide, so fall back to shorter titles rather than cut one mid-word.
+local function status_title(width)
+    local names = {
+        ("TURTLE FLEET  base #%d"):format(BASE_ID),
+        ("TURTLE FLEET #%d"):format(BASE_ID),
+        ("FLEET #%d"):format(BASE_ID),
+        "TURTLE FLEET",
+        "FLEET",
+    }
+    for _, text in ipairs(names) do
+        if #text <= width then return text end
+    end
+    return "FLEET"
+end
+
 local monitors, speakers = {}, {}
 local relay, printer, drive
 local modem_sides = {}
@@ -242,21 +266,44 @@ end
 
 local hitboxes = {}
 
+local function fleet_info()
+    return ("on %d/%d  sel %s"):format(
+        online_count(), #turtle_ids(), selected and ("#" .. selected) or "-")
+end
+
+-- One line per turtle. The richest form is tried first and columns are dropped
+-- from the right until the line fits the monitor, so nothing is cut mid-word.
+local function fleet_line(t, id, online, width)
+    local head  = ("%s#%d"):format(selected == id and ">" or " ", id)
+    local role  = tostring(t.role or "?")
+    local state = online and tostring(t.state or "?") or "OFF"
+    local fuel  = "F" .. tostring(t.fuel or "?")
+    local hits  = "H" .. tostring(tonumber(t.hits) or 0)
+    local age   = online and age_str(now() - t.last_seen) or "-"
+    local pos   = pos_str(t.pos)
+    local forms = {
+        ("%s %s %s %s %s %s %s"):format(head, role, state, pos, fuel, hits, age),
+        ("%s %s %s %s %s %s"):format(head, role, state, fuel, hits, age),
+        ("%s %s %s %s %s"):format(head, role, state, fuel, hits),
+        ("%s %s %s %s"):format(head, role, state, fuel),
+        ("%s %s %s"):format(head, state, fuel),
+        ("%s %s"):format(head, state),
+    }
+    for _, line in ipairs(forms) do
+        if #line <= width then return line end
+    end
+    return short(head .. " " .. state, width)
+end
+
 local function fleet_rows(mon, width, y0, y1, hits)
     local y = y0
-    local ids = turtle_ids()
-    for _, id in ipairs(ids) do
+    for _, id in ipairs(turtle_ids()) do
         if y > y1 then break end
         local t = turtles[id]
         local online = is_online(t)
-        local line = ("%s#%-3d %-5s %-7s %-13s F%-5s H%-4d %s"):format(
-            selected == id and ">" or " ", id, tostring(t.role or "?"),
-            online and tostring(t.state or "?") or "OFF",
-            pos_str(t.pos), tostring(t.fuel or "?"), tonumber(t.hits) or 0,
-            online and age_str(now() - t.last_seen) or "-")
         mon.setCursorPos(1, y)
         paint(mon, online and (selected == id and colors.yellow or colors.white) or colors.red)
-        mon.write(short(line, width))
+        mon.write(short(fleet_line(t, id, online, width), width))
         paint(mon, colors.white)
         hits[#hits + 1] = { y = y, id = id }
         y = y + 1
@@ -264,7 +311,8 @@ local function fleet_rows(mon, width, y0, y1, hits)
     if y == y0 then
         mon.setCursorPos(1, y0)
         paint(mon, colors.lightGray)
-        mon.write(short("no turtles yet - start melee.lua on a turtle", width))
+        mon.write(short(width >= 42 and "no turtles yet - start melee.lua on a turtle"
+            or "no turtles yet", width))
         paint(mon, colors.white)
     end
 end
@@ -277,7 +325,7 @@ local function log_rows(mon, width, y0, y1)
         local e = events[i]
         mon.setCursorPos(1, y)
         paint(mon, e.colour or colors.white)
-        mon.write(short(("%s %s"):format(hhmmss(e.at), e.text), width))
+        mon.write(short(e.text, width))
         paint(mon, colors.white)
         y = y + 1
     end
@@ -294,35 +342,37 @@ local function draw_status(entry)
     mon.clear()
     mon.setCursorPos(1, 1)
     paint(mon, colors.cyan)
-    mon.write(short(("TURTLE FLEET  base #%d"):format(BASE_ID), w))
+    mon.write(short(status_title(w), w))
     paint(mon, colors.white)
     mon.setCursorPos(1, 2)
     paint(mon, colors.lightGray)
-    mon.write(short(("online %d/%d  selected %s  %s"):format(
-        online_count(), #turtle_ids(),
-        selected and ("#" .. selected) or "-", hhmmss()), w))
+    mon.write(short(fleet_info(), w))
     paint(mon, colors.white)
 
+    local touch = touch_capable(entry)
     local hits = {}
-    fleet_rows(mon, w, 3, math.max(3, h - 1), hits)
+    -- keep the bottom row free for the button strip on a touch screen
+    fleet_rows(mon, w, 3, touch and math.max(3, h - 1) or h, hits)
 
     local buttons = {}
-    local labels = {
-        { "HUNT", "hunt" }, { "HOME", "home" }, { "STOP", "stop" },
-        { "STATUS", "status" }, { "SCAN", "scan" },
-    }
-    local x = 1
-    for _, b in ipairs(labels) do
-        local text = "[" .. b[1] .. "]"
-        if x + #text - 1 > w then break end
-        mon.setCursorPos(x, h)
-        paint(mon, colors.lime)
-        mon.write(text)
-        paint(mon, colors.white)
-        buttons[#buttons + 1] = { x1 = x, x2 = x + #text - 1, y = h, action = b[2] }
-        x = x + #text + 1
+    if touch then
+        local labels = {
+            { "HUNT", "hunt" }, { "HOME", "home" }, { "STOP", "stop" },
+            { "STATUS", "status" }, { "SCAN", "scan" },
+        }
+        local x = 1
+        for _, b in ipairs(labels) do
+            local text = "[" .. b[1] .. "]"
+            if x + #text - 1 > w then break end
+            mon.setCursorPos(x, h)
+            paint(mon, colors.lime)
+            mon.write(text)
+            paint(mon, colors.white)
+            buttons[#buttons + 1] = { x1 = x, x2 = x + #text - 1, y = h, action = b[2] }
+            x = x + #text + 1
+        end
     end
-    hitboxes[entry.name] = { rows = hits, buttons = buttons }
+    hitboxes[entry.name] = { rows = touch and hits or {}, buttons = buttons }
 end
 
 local function draw_events(entry)
@@ -330,7 +380,7 @@ local function draw_events(entry)
     mon.clear()
     mon.setCursorPos(1, 1)
     paint(mon, colors.cyan)
-    mon.write(short("EVENTS  " .. hhmmss(), w))
+    mon.write(short("EVENTS", w))
     paint(mon, colors.white)
     log_rows(mon, w, 2, h)
     hitboxes[entry.name] = { rows = {}, buttons = {} }
@@ -341,13 +391,13 @@ local function draw_combined(entry)
     mon.clear()
     mon.setCursorPos(1, 1)
     paint(mon, colors.cyan)
-    mon.write(short(("TURTLE FLEET  base #%d"):format(BASE_ID), w))
+    mon.write(short(status_title(w), w))
     paint(mon, colors.white)
     local half = math.max(3, math.floor(h / 2))
     local hits = {}
     fleet_rows(mon, w, 2, half, hits)
     log_rows(mon, w, half + 1, h)
-    hitboxes[entry.name] = { rows = hits, buttons = {} }
+    hitboxes[entry.name] = { rows = touch_capable(entry) and hits or {}, buttons = {} }
 end
 
 function draw_term()
@@ -727,6 +777,14 @@ local function main()
         say("(a modem on a monitor is not visible; run devices to list peripherals)")
     else
         say(("modems open: %d"):format(opened))
+    end
+    local touch = false
+    for _, m in ipairs(monitors) do
+        if touch_capable(m) then touch = true end
+    end
+    if #monitors > 0 then
+        say(touch and "monitors: tap a turtle row to select, then tap a button"
+            or "monitors are display-only; advanced monitors are touch screens")
     end
     log_event(("base #%d online"):format(BASE_ID), colors.lime)
     scan()
