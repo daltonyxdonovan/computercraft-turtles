@@ -462,8 +462,10 @@ everything else is detected if present:
   rows and a `[HUNT] [HOME] [STOP] [STATUS] [SCAN]` footer (as many as fit). A
   monitor is `round((blocks - 0.3125) / (scale * 6 / 64))` characters wide and
   `round((blocks - 0.3125) / (scale * 9 / 64))` lines tall, so at scale 0.5 one
-  block is 15 x 10, a 3 x 2 wall is 57 x 24 and a 4 x 2 wall is 79 x 24. The
-  terminal is always the command console.
+  block is 15 x 10, a 3 x 2 wall is 57 x 24 and a 4 x 2 wall is 79 x 24. Each
+  monitor is written a line at a time, and only when that line has changed, so a
+  busy fleet does not make the screens flicker: they are cleared once, at the first
+  draw and after a resize. The terminal is always the command console.
 * **speakers** - a cue when a turtle links, when it is low on fuel, on a command
   and on an event. `sound <name>` tests one.
 * a **redstone relay** - `relay <side> on|off|status`; sides are the relay's own
