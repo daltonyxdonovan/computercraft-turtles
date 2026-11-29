@@ -2,7 +2,7 @@
 
 CC:Tweaked turtle programs for Minecraft. Right now: a wheat farm turtle for a
 4 x 10 field that harvests, replants, dumps the crop into one chest and refuels
-from another, and a quarry miner that clears a 4 x 10 x 4 grid below itself.
+from another, and a quarry miner that clears a configurable grid below itself.
 
 ## Install on a computer or turtle
 
@@ -217,6 +217,7 @@ local CFG = {
     columns      = 4,    -- grid columns, mined one after the other
     column_len   = 10,   -- cells per column, counting the one it starts on
     layers       = 4,    -- block layers below the turtle; layer 1 is under it
+    already_done = 0,    -- whole layers already quarried above a restart
     fuel_target  = 1000, -- top the tank up to this at the surface
     seal_item    = "minecraft:cobblestone", -- block used to plug fluid sources
     seal_reserve = 64,   -- blocks of seal_item kept through a dump
@@ -235,6 +236,30 @@ a layer **and the rescue trip back** (`2 x LAYER_COST`), because the turtle only
 refuels at the surface: a smaller tank could strand it after a mid-layer dump, so
 startup refuses one. `extra_fluids` is for modded liquids whose block name
 `miner.lua` does not know.
+
+### Resuming a stopped quarry
+
+If the turtle was stopped after finishing some complete layers, park it back on
+the start cell and set `already_done` to the number of finished layers. It walks
+down the old (now open) shaft through them, then starts the serpentine at the
+next layer - the dead area is not walked again.
+
+With `columns = 10, column_len = 10, layers = 40, already_done = 30`:
+
+```
+quarry: 10 x 10 cells, layers 31-40 of 40 = 1000 blocks | fuel 1000, seals 64
+layer 31/40: fuel 830
+...
+quarry complete: 1000 blocks cleared (from layer 31; 30 already done) | fuel 890
+```
+
+Count a layer as done only if it was fully mined. If the last layer was only
+partly done, leave it out of `already_done` so this run finishes it.
+`already_done` must be a whole number from `0` to `layers - 1`.
+
+The turtle must be back on the surface start cell with both chests in place
+before restarting, and the old shaft has to be open above the resume layer (the
+turtle clears drops or liquids it meets on the way down as usual).
 
 ## How the quarry works
 
@@ -361,6 +386,11 @@ All of these passed:
 * clean stone at 4 x 10 x 4, 2 x 5 x 5, 2 x 1 x 1, 2 x 3 x 3, 4 x 7 x 9,
   6 x 2 x 2 and 8 x 3 x 2: every block dug once, 188 moves for 4 x 10 x 4, home
   on the start pose, nothing spilled;
+* a full 10 x 10 x 40 run: 4000 blocks in 5960 moves, home, nothing spilled;
+* resumed 10 x 10 x 40 runs with 30 layers already done (1000 blocks in 1790
+  moves) and with 39 done (100 blocks in 188 moves): starts at the right layer,
+  leaves the finished layers alone, home, nothing spilled; water, lava, bedrock,
+  container and inventory-pressure cases were also run on a resumed layer;
 * a water source, a lava source, a 2 x 2 lava pool and a water source in the
   shaft: sources sealed and consumed or swum, all solids still dug, home;
 * a 3 x 3 region of flowing water: every wet cell swum, no seals wasted on it;

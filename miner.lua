@@ -18,6 +18,12 @@
 -- face the first column. The chests stay on the surface, so every layer comes
 -- back for fuel and to empty its inventory.
 --
+-- Resuming a stopped quarry: set CFG.already_done to the number of complete
+-- layers at the top. The turtle still walks down the old shaft through them,
+-- but starts the serpentine at layer already_done + 1, so the dead area is not
+-- walked again. If the last layer was only partly mined, leave it out of the
+-- count so it is finished.
+--
 -- Hazards:
 --   * water and lava are inspected before anything is done to them. A fluid
 --     SOURCE in the way is replaced with a seal block, the plug is dug and the
@@ -44,6 +50,7 @@ local CFG = {
     columns      = 4,    -- grid columns, mined one after the other
     column_len   = 10,   -- cells per column, counting the one it starts on
     layers       = 4,    -- block layers below the turtle; layer 1 is under it
+    already_done = 0,    -- whole layers already quarried above a restart
     fuel_target  = 1000, -- top the tank up to this at the surface
     seal_item    = "minecraft:cobblestone", -- block used to plug fluid sources
     seal_reserve = 64,   -- blocks of seal_item kept through a dump
@@ -64,6 +71,11 @@ if CFG.columns % 2 ~= 0 then
 end
 if CFG.layers < 1 then
     fail("layers must be at least 1")
+end
+local DONE = tonumber(CFG.already_done)
+if not DONE or DONE < 0 or DONE ~= math.floor(DONE) or DONE >= CFG.layers then
+    fail(("already_done must be a whole number from 0 to %d")
+        :format(CFG.layers - 1))
 end
 if type(CFG.seal_item) ~= "string" then
     fail("seal_item must be an item name")
@@ -583,9 +595,19 @@ end
 unload_and_refuel()   -- setup check: the chests, and the tank topped up
 
 local seals = count_item(CFG.seal_item)
-print(("quarry: %d x %d cells, %d layers = %d blocks | fuel %s, seals %d"):format(
-    CFG.columns, CFG.column_len, CFG.layers,
-    CFG.columns * CFG.column_len * CFG.layers,
+local first = DONE + 1
+local todo = CFG.layers - DONE
+local span
+if DONE == 0 then
+    span = ("%d layer%s"):format(CFG.layers, CFG.layers == 1 and "" or "s")
+elseif first == CFG.layers then
+    span = ("layer %d of %d"):format(first, CFG.layers)
+else
+    span = ("layers %d-%d of %d"):format(first, CFG.layers, CFG.layers)
+end
+print(("quarry: %d x %d cells, %s = %d blocks | fuel %s, seals %d"):format(
+    CFG.columns, CFG.column_len, span,
+    CFG.columns * CFG.column_len * todo,
     tostring(turtle.getFuelLevel()), seals))
 if seals == 0 then
     print("warning: no " .. CFG.seal_item ..
@@ -594,7 +616,7 @@ end
 
 local final_fuel = "?"
 
-for layer = 1, CFG.layers do
+for layer = first, CFG.layers do
     where.layer = layer
     where.column, where.cell = 0, 0
     stats.cells, stats.dug, stats.seals, stats.swims = 0, 0, 0, 0
@@ -621,5 +643,9 @@ for layer = 1, CFG.layers do
         #issues > 0 and (" | " .. table.concat(issues, ", ")) or ""))
 end
 
-print(("quarry complete: %d blocks cleared | fuel %s"):format(
-    CFG.columns * CFG.column_len * CFG.layers, final_fuel))
+local note = ""
+if DONE > 0 then
+    note = (" (from layer %d; %d already done)"):format(first, DONE)
+end
+print(("quarry complete: %d blocks cleared%s | fuel %s"):format(
+    CFG.columns * CFG.column_len * todo, note, final_fuel))
