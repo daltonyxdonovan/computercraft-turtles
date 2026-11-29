@@ -206,6 +206,15 @@ local function command(msg)
 end
 link.command = command
 
+-- register a command handler after init: [action] = function(args, message).
+-- stop, status, link, scan and waypoints are handled here and never reach these.
+local function on(action, handler)
+    CFG.handlers = CFG.handlers or {}
+    CFG.handlers[tostring(action)] = handler
+    return true
+end
+link.on = on
+
 -- take any waiting message without blocking for more than a moment
 local function poll()
     for _ = 1, 8 do

@@ -18,8 +18,7 @@
 -- climb or fly over obstacles). It never digs, so houses and machines are left
 -- intact. All movement and command output is logged to melee.log.
 
-local PROTOCOL = "turtlenet"
-local VERSION = 2
+-- (the protocol constants live in lib/link.lua)
 local ID = os.getComputerID()
 
 local CFG = {
@@ -45,7 +44,6 @@ local CFG = {
     home_on_start = true,           -- the turtle is parked at home; take the starting GPS position as home
     max_blocked  = 512,             -- blocked cells remembered
     facing       = "west",          -- forces west; change to north/south/east if needed
-    base_id      = nil,
 }
 
 local function fail(msg) error(msg, 0) end
@@ -83,12 +81,11 @@ end
 
 local blocked, blocked_order = {}, {}
 local blocked_dirty, last_save = false, 0
-local pos, facing, base_id = nil, nil, CFG.base_id
+local pos, facing = nil, nil
 local home = nil
 local mode, target, after, path = "idle", nil, nil, nil
 local hunt_path, hunt_target = nil, nil
 local hits, gps_ok, moves_since_gps, hunt_moves = 0, false, 0, 0
-local last_status = 0
 
 local DIRS = {
     north = { x = 0, z = -1 }, south = { x = 0, z = 1 },
@@ -139,6 +136,52 @@ local function blocked_count()
     return n
 end
 
+-- ---------------------------------------------------------------------------
+-- The base link (lib/link.lua). Melee keeps its own navigation - this file is
+-- where nav.lua was extracted from - but the conversation with the base lives in
+-- the library now, so a missing modem, a wired modem, or a token that does not
+-- match controller.lua is said out loud instead of quietly doing nothing.
+-- ---------------------------------------------------------------------------
+local function loadmod(name)
+    if require then
+        local ok, mod = pcall(require, "lib." .. name)
+        if ok and type(mod) == "table" then return mod end
+    end
+    local chunk = loadfile("/lib/" .. name .. ".lua")
+    if not chunk then
+        error("cannot load lib/" .. name .. ".lua - run 'sync lib' on this turtle", 0)
+    end
+    return chunk()
+end
+
+local link = loadmod("link")
+
+-- what the base gets: built here because the position and fuel are melee's own
+local report_fields                      -- forward: filled in just below
+local link_state = {
+    report = function() return report_fields and report_fields() or {} end,
+}
+
+link.init{
+    role = "melee",
+    token = CFG.token,
+    heartbeat = CFG.heartbeat,
+    state = link_state,
+    on_log = note,
+}
+
+report_fields = function()
+    local f = fuel()
+    if f == math.huge then f = -1 end
+    local r = {
+        facing = facing, fuel = f, hits = hits,
+        inv = inventory_count(), blocked = blocked_count(), gps = gps_ok,
+    }
+    if pos then r.pos = { x = pos.x, y = pos.y, z = pos.z } end
+    if home then r.home = { x = home.x, y = home.y, z = home.z } end
+    return r
+end
+
 local function mark_blocked(x, y, z)
     local k = pos_key(x, y, z)
     if blocked[k] then return end
@@ -158,7 +201,7 @@ end
 
 local function save_state(quiet)
     local data = {
-        base_id = base_id, facing = facing, home = home,
+        facing = facing, home = home,
         blocked = blocked_order,
     }
     local body = textutils.serialiseJSON(data)
@@ -180,7 +223,6 @@ local function load_state()
     h.close()
     local ok, data = pcall(textutils.unserialiseJSON, body)
     if not ok or type(data) ~= "table" then return false end
-    base_id = tonumber(data.base_id) or CFG.base_id
     facing = normalize_dir(data.facing) or normalize_dir(CFG.facing)
     if type(data.home) == "table" and data.home.x then
         home = {
@@ -234,118 +276,55 @@ local function calibrate_facing()
     end
 end
 
-local modem_side
-local function open_modems()
-    local opened = 0
-    for _, name in ipairs(peripheral.getNames()) do
-        if peripheral.getType(name) == "modem" then
-            local m = peripheral.wrap(name)
-            local wireless = m.isWireless and m.isWireless()
-            if pcall(rednet.open, name) then
-                opened = opened + 1
-                if wireless and not modem_side then modem_side = name end
-            end
-        end
-    end
-    return opened
-end
+-- The base link itself is in lib/link.lua now. These three names stay because the
+-- rest of melee calls them everywhere; each is one line over the library.
+local function send_hello() link.hello() end
+local function send_status() link.report() end
+local function send_event(kind, text) link.event(kind, text) end
 
--- a turtle's nametag is its computer label; report that as its name
-local function my_name()
-    local ok, label = pcall(os.getComputerLabel)
-    if ok and type(label) == "string" and label ~= "" then return label end
-    return CFG.name
-end
+local set_mode                        -- forward: defined with the mode code below
 
-local function send(msg, force_broadcast)
-    msg.v = VERSION
-    msg.token = CFG.token
-    msg.id = ID
-    msg.role = CFG.role
-    msg.name = my_name()
-    local ok, err
-    if base_id and not force_broadcast then
-        ok, err = pcall(rednet.send, base_id, msg, PROTOCOL)
-    else
-        ok, err = pcall(rednet.broadcast, msg, PROTOCOL)
-    end
-    if not ok then log("send failed: " .. tostring(err)) end
-end
-
-local function status_msg(kind)
-    local f = fuel()
-    if f == math.huge then f = -1 end
-    return {
-        type = kind, state = mode, pos = pos, home = home, facing = facing,
-        fuel = f, hits = hits, inv = inventory_count(),
-        blocked = blocked_count(), gps = gps_ok,
-    }
-end
-
-local function send_hello()
-    send(status_msg("hello"), true)
-end
-
-local function send_status()
-    send(status_msg("status"))
-    last_status = now()
-end
-
-local function send_event(kind, text)
-    local msg = status_msg("event")
-    msg.kind = kind
-    msg.text = text
-    send(msg, kind == "error")
-end
-
-local set_mode
-
-local function handle_command(msg)
-    local action = msg.action
-    local args = msg.args or {}
-    if action == "stop" then
+-- Commands from the base. status, stop, link, scan and waypoints are the
+-- library's; anything with no handler is refused out loud by it.
+link.on("hunt", function()
+    if fuel() < CFG.fuel_reserve then
+        send_event("low fuel", ("fuel %s below reserve %d")
+            :format(tostring(fuel()), CFG.fuel_reserve))
         set_mode("idle")
-    elseif action == "hunt" then
-        if fuel() < CFG.fuel_reserve then
-            send_event("low fuel", ("fuel %s below reserve %d")
-                :format(tostring(fuel()), CFG.fuel_reserve))
-            set_mode("idle")
-        else
-            set_mode("hunt")
-        end
-    elseif action == "home" then
-        set_mode("returning", home, "idle")
-    elseif action == "goto" then
-        local x, y, z = tonumber(args.x), tonumber(args.y), tonumber(args.z)
-        if not (x and y and z) then
-            send_event("error", "goto needs x, y and z")
-        else
-            set_mode("goto", { x = x, y = y, z = z }, "idle")
-        end
-    elseif action == "sethome" then
-        home = { x = pos.x, y = pos.y, z = pos.z, facing = facing }
-        save_state(true)
-        note(("home set to %s"):format(pos_str(home)))
-        send_status()
-        send_event("home", "home set to " .. pos_str(home))
-    elseif action == "drop" then
-        set_mode("returning", home, "drop")
-    elseif action == "refuel" then
-        set_mode("returning", home, "refuel")
-    elseif action == "clearmap" then
-        blocked, blocked_order = {}, {}
-        save_state(true)
-        note("obstacle map cleared")
-        send_status()
-    elseif action == "status" then
-        send_status()
-    elseif action == "link" then
-        if msg.base then base_id = tonumber(msg.base) end
-        send_hello()
     else
-        send_event("error", "unknown command: " .. tostring(action))
+        set_mode("hunt")
     end
-end
+end)
+
+link.on("home", function() set_mode("returning", home, "idle") end)
+
+link.on("goto", function(args)
+    local x, y, z = tonumber(args.x), tonumber(args.y), tonumber(args.z)
+    if not (x and y and z) then
+        send_event("error", "goto needs x, y and z")
+    else
+        set_mode("goto", { x = x, y = y, z = z }, "idle")
+    end
+end)
+
+link.on("sethome", function()
+    home = { x = pos.x, y = pos.y, z = pos.z, facing = facing }
+    save_state(true)
+    note(("home set to %s"):format(pos_str(home)))
+    send_status()
+    send_event("home", "home set to " .. pos_str(home))
+end)
+
+link.on("drop", function() set_mode("returning", home, "drop") end)
+link.on("refuel", function() set_mode("returning", home, "refuel") end)
+
+link.on("clearmap", function()
+    blocked, blocked_order = {}, {}
+    save_state(true)
+    note("obstacle map cleared")
+    send_status()
+end)
+
 
 local FLUIDS = {
     ["minecraft:water"] = true, ["minecraft:flowing_water"] = true,
@@ -450,28 +429,7 @@ local function plan_path(from, to)
     return nil
 end
 
-local function poll(timeout)
-    local ok, sender, msg, proto = pcall(rednet.receive, PROTOCOL, timeout or 0.1)
-    if not ok or not msg then return end
-    if proto ~= PROTOCOL or type(msg) ~= "table" or msg.token ~= CFG.token then return end
-    if msg.type == "link" or msg.type == "discover" then
-        local new_base = tonumber(msg.base) or sender
-        if new_base then
-            if base_id ~= new_base then
-                base_id = new_base
-                save_state(true)
-                note(("linked to base #%d"):format(new_base))
-            end
-            send_hello()
-        end
-    elseif msg.type == "cmd" then
-        if not base_id then
-            base_id = sender
-            save_state(true)
-        end
-        if sender == base_id then handle_command(msg) end
-    end
-end
+-- (the receive loop is in lib/link.lua now: link.tick() in the main loop)
 
 local function plan_route(from, to)
     local cur = { x = from.x, y = from.y, z = from.z }
@@ -677,7 +635,7 @@ function set_mode(m, tgt, aft)
         hunt_path, hunt_target = nil, nil
     end
     note("mode: " .. m .. (tgt and (" -> " .. pos_str(tgt)) or ""))
-    send_status()
+    link.state(m)
 end
 
 local function finish_action()
@@ -689,7 +647,7 @@ local function finish_action()
         do_refuel()
     end
     mode = "idle"
-    send_status()
+    link.state("idle")
 end
 
 local function pick_waypoint()
@@ -803,10 +761,9 @@ end
 local function main()
     math.randomseed(((os.epoch and os.epoch("utc")) or math.floor(os.clock() * 1000)) + ID)
     load_state()
-    local opened = open_modems()
     note(("melee #%d starting (CFG.facing=%s)"):format(ID, tostring(CFG.facing)))
-    if opened == 0 then
-        fail("no modem - equip/open a wireless modem first")
+    if not link.start() then
+        fail("no wireless modem - the base cannot reach this turtle")
     end
 
     local p
@@ -867,14 +824,14 @@ local function main()
     if CFG.auto_hunt then set_mode("hunt") end
 
     while true do
-        poll(mode == "idle" and 0.2 or 0.05)
+        link.tick()                     -- commands in, status out on the heartbeat
+        if link.stop_requested() and mode ~= "idle" then
+            set_mode("idle")            -- "stop where you are"
+        end
         if mode == "hunt" then
             hunt_step()
         elseif mode == "goto" or mode == "returning" then
             goto_step()
-        end
-        if now() - last_status >= CFG.heartbeat then
-            send_status()
         end
         if blocked_dirty and now() - last_save >= 5 then
             save_state(true)
