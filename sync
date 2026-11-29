@@ -12,6 +12,7 @@
 --   sync miner             -> ./miner.lua
 --   sync controller        -> ./controller.lua
 --   sync melee             -> ./melee.lua
+--   sync lib               -> ./lib/  (every file lib/FILES lists)
 --   sync farmer startup    -> ./startup
 --   sync old/farmer-v1     -> ./farmer-v1.lua
 --   sync README.md         -> ./README.md
@@ -145,6 +146,40 @@ local function syncOne(name, as)
     return false
 end
 
+-- the shared library: lib/FILES lists what lib/ holds, so no API call is needed
+local function ensure_dir(path)
+    if fs.exists(path) and fs.isDir(path) then return true end
+    local ok = pcall(fs.makeDir, path)
+    return ok or (fs.exists(path) and fs.isDir(path))
+end
+
+local function syncLib()
+    local body, err = fetch(RAW .. "lib/FILES")
+    if not body then
+        bad("  lib/FILES: " .. tostring(err) .. "\n")
+        faint("    the library needs the repo, or copy lib/ over by hand\n")
+        return false
+    end
+    if not ensure_dir("lib") then
+        bad("  cannot create ./lib on this computer\n")
+        return false
+    end
+    local all = true
+    for raw in body:gmatch("[^\r\n]+") do
+        local file = raw:gsub("^%s+", ""):gsub("%s+$", "")
+        if file ~= "" and not file:match("^#") then
+            local text, why = fetch(RAW .. "lib/" .. file)
+            if not text then
+                bad("  lib/" .. file .. ": " .. tostring(why) .. "\n")
+                all = false
+            else
+                all = install("lib/" .. file, text, "lib/" .. file) and all
+            end
+        end
+    end
+    return all
+end
+
 local function listRepo()
     info("repo ")
     print(OWNER .. "/" .. REPO)
@@ -203,6 +238,7 @@ local function usage()
     print("  sync miner             -> ./miner.lua")
     print("  sync controller        -> ./controller.lua")
     print("  sync melee             -> ./melee.lua")
+    print("  sync lib               -> ./lib/nav.lua and ./lib/link.lua")
     print("  sync farmer startup    -> ./startup")
     print("  sync old/farmer-v1     -> ./farmer-v1.lua")
     print("  sync README.md         -> ./README.md")
@@ -221,6 +257,12 @@ end
 
 if name == "help" or name == "-h" or name == "--help" then
     usage()
+    return
+end
+
+if name == "lib" then
+    print("")
+    syncLib()
     return
 end
 

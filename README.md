@@ -15,15 +15,19 @@ After that, `sync` keeps itself and everything else current:
 
 ```lua
 sync <file> [local name]   -- any file in the repo, with or without .lua
-sync farmer                -- ./farmer.lua
-sync miner                 -- ./miner.lua
+sync lib                   -- ./lib/ : the shared library every program uses
 sync controller            -- ./controller.lua (the base station)
 sync melee                 -- ./melee.lua (the melee turtle)
+sync farmer                -- ./farmer.lua
+sync miner                 -- ./miner.lua
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
 sync                       -- list everything in the repo
 ```
+
+Run **`sync lib` first**: every program loads `lib/nav.lua` and `lib/link.lua`, and
+says so if they are missing.
 
 `sync` downloads to a temp file and only replaces the old one once it has arrived
 whole and parses, so a failed download leaves the working copy alone. On a colour
@@ -37,9 +41,50 @@ terminal it says whether the file was installed, updated or already current.
 | `miner.lua`          | The quarry miner; links to the base (fluids, falls, retreats).  |
 | `controller.lua`     | Base station: monitors, rednet, speakers, relay, printer, disk. |
 | `melee.lua`          | Advanced wireless melee turtle: GPS home, A*, hunting.          |
+| `lib/nav.lua`        | Shared position and navigation (`nav`).                         |
+| `lib/link.lua`       | Shared base-station protocol (`link`).                          |
+| `navcheck.lua`       | Ask a turtle what is wrong with it, in plain English.           |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
 | `emulator-test/`     | World file and harness to run either version in craftos-mcp.   |
+
+## The shared library
+
+`lib/nav.lua` (position and navigation) and `lib/link.lua` (the base protocol) are
+used by every turtle, so run `sync lib` once per computer before syncing a program.
+Loading is idempotent: `init()` resets everything, so a turtle that runs two
+programs in one shell session cannot inherit the first one's state.
+
+`nav` owns the position. It counts every move it makes and only takes a GPS fix
+that agrees with that count, so a jumpy, offset or ambiguous tower cannot drag it
+to a cell it is not standing in. It also owns the facing, the obstacles it has
+bumped into, the A* planner and the named waypoints.
+
+```lua
+local nav = require("lib.nav")
+nav.init{ role = "melee", facing = "west" }
+nav.tick()                                             -- once per loop
+local ok, why = nav.go(nav.waypoint("deposit"), { on_step = link.tick })
+```
+
+`link` owns the conversation with the base: the modem, the hello, the heartbeat,
+commands, and reporting failures. It refuses to fail silently - a missing modem, a
+*wired* modem, a token that does not match the base, a message it cannot read, a
+command it does not understand and a crash all get said out loud and sent to the
+base.
+
+```lua
+local link = require("lib.link")
+link.init{ role = "farmer", state = nav }
+link.start()
+link.tick()
+link.state("farming")
+link.fatal("no seeds in the chest")      -- reports, then error()s
+```
+
+`nav.selfcheck()` and `link.check()` each return findings tagged
+`ok`/`info`/`warn`/`bad`; `navcheck` prints them. Run it on a turtle that is
+misbehaving, or `navcheck link` to also prove the base can hear it.
 
 ## Farm setup
 
@@ -600,6 +645,7 @@ base stores the fleet in `controller-data.json`.
 | turtle `cannot determine facing` | the startup line prints `CFG.facing=...`; if it says `nil`, the turtle is running a file where the edit did not stick (sync overwrote it or you edited another copy); set `CFG.facing = "west"` and restart `melee` |
 | turtle `stuck` / `no path` | `clearmap` after the world changed, `sethome`, or raise `CFG.max_climb`/`radius` |
 | melee wanders, hovers, or traces a line | `clearmap` first (a stale obstacle map), then read `melee.log`: `gps fix ignored` means the GPS tower is offset or jumpy - that is now ignored rather than followed, but the tower still wants fixing |
+| any turtle is behaving oddly | run `navcheck` on it (and `navcheck link`): it names the broken thing - no modem, a wired modem, a token that does not match the base, or a tower the turtle disagrees with |
 | `no chest in front` on drop/refuel | place a chest where the turtle faces at home, then `sethome` to record the facing |
 | a base monitor is blank | normal monitors have no touch; the terminal commands always work; check the `peripheral` events/connection |
 | base does not see a wired turtle | both modems are opened automatically; check the wired network and `rednet.open` |
