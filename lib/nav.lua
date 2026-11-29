@@ -40,7 +40,7 @@ local CFG = {
     climb        = 6,           -- highest above home it will fly
     plan_step    = 10,          -- longest leg of a long trip
     plan_margin  = 8,           -- cells A* explores around a leg
-    node_limit   = 3000,        -- A* safety cap
+    node_limit   = 3000,        -- A* safety cap on expansions
     max_blocked  = 512,         -- cells remembered
     settle       = 0,           -- seconds to wait after a move (0 = none)
 }
@@ -301,6 +301,35 @@ local function turn(way)
 end
 nav.turn = turn
 
+-- When a solid cell refuses us, look at its neighbours as well: one bump then
+-- teaches the planner the whole bit of wall, instead of one cell at a time, so a
+-- detour becomes visible immediately. It is only ever told about cells that really
+-- are solid, so the memory stays truthful.
+local function probe_solid(x, y, z)
+    for _, n in ipairs({
+        { x + 1, y, z }, { x - 1, y, z }, { x, y, z + 1 }, { x, y, z - 1 },
+        { x, y + 1, z }, { x, y - 1, z },
+    }) do
+        local nx, ny, nz = n[1], n[2], n[3]
+        if not is_blocked(nx, ny, nz) then
+            local has
+            if ny > y then
+                has = turtle.inspectUp()
+            elseif ny < y then
+                has = turtle.inspectDown()
+            else
+                local dir = dir_from_delta(nx - x, nz - z)
+                if dir then
+                    face(dir)
+                    has = turtle.inspect()
+                end
+            end
+            if has then mark_blocked(nx, ny, nz) end
+        end
+    end
+end
+nav.probe_solid = probe_solid
+
 local function at(cell)
     return pos ~= nil and cell ~= nil and pos.x == cell.x and pos.y == cell.y
         and pos.z == cell.z
@@ -316,37 +345,74 @@ local function heuristic(ax, ay, az, bx, by, bz)
     return math.abs(ax - bx) + math.abs(az - bz) + math.abs(ay - by) * 2
 end
 
-local function plan_path(from, to)
-    if not (from and to and home) then return nil end
-    if from.x == to.x and from.y == to.y and from.z == to.z then return {} end
-    if to.y < home.y - CFG.climb - 2 or to.y > home.y + CFG.climb + 2 then return nil end
+-- A binary heap for the open set. The first version scanned the whole open list for
+-- the best node on every expansion - O(n^2), which in the CraftOS VM turns a hard
+-- search into tens of seconds of apparent silence. Improving a node pushes it again
+-- and the closed-set check skips the stale copy: the usual lazy A*.
+local function heap_push(heap, nodes, key)
+    local i = #heap + 1
+    local f = nodes[key].f
+    while i > 1 do
+        local up = math.floor(i / 2)
+        if nodes[heap[up]].f <= f then break end
+        heap[i] = heap[up]
+        i = up
+    end
+    heap[i] = key
+end
 
-    local x0 = math.min(from.x, to.x) - CFG.plan_margin
-    local x1 = math.max(from.x, to.x) + CFG.plan_margin
-    local z0 = math.min(from.z, to.z) - CFG.plan_margin
-    local z1 = math.max(from.z, to.z) + CFG.plan_margin
+local function heap_pop(heap, nodes)
+    local best = heap[1]
+    local last = table.remove(heap)
+    local n = #heap
+    if n > 0 then
+        local i, f = 1, nodes[last].f
+        while true do
+            local child = i * 2
+            if child > n then break end
+            if child + 1 <= n and nodes[heap[child + 1]].f < nodes[heap[child]].f then
+                child = child + 1
+            end
+            if nodes[heap[child]].f >= f then break end
+            heap[i] = heap[child]
+            i = child
+        end
+        heap[i] = last
+    end
+    return best
+end
+-- One A* search, in a box `margin` cells wider than the straight line. With
+-- respect_blocked false the remembered obstacles are ignored: that is the last try,
+-- because a remembered obstacle can be wrong - the world changed, or the cell was
+-- marked while the position was wrong - and refusing to move because of a bad memory
+-- is worse than walking into it and finding out again.
+local function search(from, to, margin, respect_blocked)
+    local x0 = math.min(from.x, to.x) - margin
+    local x1 = math.max(from.x, to.x) + margin
+    local z0 = math.min(from.z, to.z) - margin
+    local z1 = math.max(from.z, to.z) + margin
     local y0 = math.max(math.min(from.y, to.y, home.y) - 2, home.y - CFG.climb - 2)
     local y1 = math.min(math.max(from.y, to.y, home.y) + CFG.climb, home.y + CFG.climb + 2)
 
-    local nodes, open_list, closed = {}, {}, {}
     local start_key = pos_key(from.x, from.y, from.z)
     local goal_key = pos_key(to.x, to.y, to.z)
+    local nodes, heap, closed = {}, {}, {}
     nodes[start_key] = {
         x = from.x, y = from.y, z = from.z, g = 0,
         f = heuristic(from.x, from.y, from.z, to.x, to.y, to.z),
     }
-    open_list[1] = start_key
+    heap_push(heap, nodes, start_key)
+
+    -- the cap is a safety net, not a limit to design around: the search tries the
+    -- remembered map first and then, if that finds nothing, plans again on an empty
+    -- one, which is cheap and always has an answer inside the box
+    local cap = CFG.node_limit
     local visited = 0
 
-    while #open_list > 0 do
+    while #heap > 0 do
         visited = visited + 1
-        if visited > CFG.node_limit then return nil end
-        local best = 1
-        for i = 2, #open_list do
-            if nodes[open_list[i]].f < nodes[open_list[best]].f then best = i end
-        end
-        local current_key = open_list[best]
-        table.remove(open_list, best)
+        if visited > cap then return nil end
+        local current_key = heap_pop(heap, nodes)
         if not closed[current_key] then
             closed[current_key] = true
             local current = nodes[current_key]
@@ -373,21 +439,20 @@ local function plan_path(from, to)
                 if nx >= x0 and nx <= x1 and nz >= z0 and nz <= z1
                     and ny >= y0 and ny <= y1 then
                     local nk = pos_key(nx, ny, nz)
-                    if not closed[nk] and not is_blocked(nx, ny, nz) then
+                    if not closed[nk]
+                        and not (respect_blocked and is_blocked(nx, ny, nz)) then
                         local ng = current.g + cost
                         local node = nodes[nk]
                         if not node then
-                            node = { x = nx, y = ny, z = nz, parent = current_key }
-                            nodes[nk] = node
-                            open_list[#open_list + 1] = nk
-                        elseif ng >= node.g then
-                            node = nil
-                        else
-                            node.parent = current_key      -- a cheaper way to it
-                        end
-                        if node then
-                            node.g = ng
+                            node = { x = nx, y = ny, z = nz, g = ng, parent = current_key }
                             node.f = ng + heuristic(nx, ny, nz, to.x, to.y, to.z)
+                            nodes[nk] = node
+                            heap_push(heap, nodes, nk)
+                        elseif ng < node.g then
+                            node.g = ng
+                            node.parent = current_key
+                            node.f = ng + heuristic(nx, ny, nz, to.x, to.y, to.z)
+                            heap_push(heap, nodes, nk)
                         end
                     end
                 end
@@ -396,7 +461,23 @@ local function plan_path(from, to)
     end
     return nil
 end
+-- What we remember first. If that finds nothing, plan again ignoring the memory: a
+-- remembered obstacle can be wrong - the world changed, or the cell was marked
+-- while the position was wrong - and reporting "no path" for somewhere we could
+-- walk to is worse than finding out by walking into it. That second search is on an
+-- empty map, so it is quick and always has an answer while the target is in the box.
+local function plan_path(from, to)
+    if not (from and to and home) then return nil end
+    if from.x == to.x and from.y == to.y and from.z == to.z then return {} end
+    if to.y < home.y - CFG.climb - 2 or to.y > home.y + CFG.climb + 2 then return nil end
+    local path = search(from, to, CFG.plan_margin, true)
+    if path then return path end
+    return search(from, to, CFG.plan_margin, false)
+end
 nav.plan_path = plan_path
+
+
+
 local function plan_route(from, to)
     if not (from and to) then return nil end
     local cur = { x = from.x, y = from.y, z = from.z }
@@ -477,6 +558,7 @@ local function step(cell)
 
     if look() then
         mark_blocked(cell.x, cell.y, cell.z)
+        probe_solid(cell.x, cell.y, cell.z)
         return false, "blocked"
     end
     for _ = 1, 6 do
@@ -486,6 +568,7 @@ local function step(cell)
         if err and tostring(err):lower():find("fuel") then return false, "no fuel" end
         if look() then
             mark_blocked(cell.x, cell.y, cell.z)
+            probe_solid(cell.x, cell.y, cell.z)
             return false, "blocked"
         end
     end
