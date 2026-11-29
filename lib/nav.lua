@@ -41,6 +41,7 @@ local CFG = {
     plan_step    = 10,          -- longest leg of a long trip
     plan_margin  = 8,           -- cells A* explores around a leg
     node_limit   = 3000,        -- A* safety cap on expansions
+    blocked_cost = 24,          -- what a remembered obstacle adds to a step
     max_blocked  = 512,         -- cells remembered
     settle       = 0,           -- seconds to wait after a move (0 = none)
 }
@@ -381,12 +382,16 @@ local function heap_pop(heap, nodes)
     end
     return best
 end
--- One A* search, in a box `margin` cells wider than the straight line. With
--- respect_blocked false the remembered obstacles are ignored: that is the last try,
--- because a remembered obstacle can be wrong - the world changed, or the cell was
--- marked while the position was wrong - and refusing to move because of a bad memory
--- is worse than walking into it and finding out again.
-local function search(from, to, margin, respect_blocked)
+-- One A* search, in a box `margin` cells wider than the straight line.
+--
+-- A remembered obstacle is expensive rather than impassable. A memory can be wrong
+-- - the world changed, or the cell was marked while the position was wrong - and
+-- treating it as a wall is what reported "no path" from a few blocks away in the
+-- open. With a high cost any reasonable detour wins, so a remembered obstacle is
+-- only walked through when there is nothing better, and a stale one costs a detour
+-- instead of a dead end. With ignore_blocked the memory is disregarded altogether,
+-- which is the second try for a start that is completely walled in by memory.
+local function search(from, to, margin, ignore_blocked)
     local x0 = math.min(from.x, to.x) - margin
     local x1 = math.max(from.x, to.x) + margin
     local z0 = math.min(from.z, to.z) - margin
@@ -439,9 +444,12 @@ local function search(from, to, margin, respect_blocked)
                 if nx >= x0 and nx <= x1 and nz >= z0 and nz <= z1
                     and ny >= y0 and ny <= y1 then
                     local nk = pos_key(nx, ny, nz)
-                    if not closed[nk]
-                        and not (respect_blocked and is_blocked(nx, ny, nz)) then
-                        local ng = current.g + cost
+                    if not closed[nk] then
+                        local extra = 0
+                        if not ignore_blocked and is_blocked(nx, ny, nz) then
+                            extra = CFG.blocked_cost
+                        end
+                        local ng = current.g + cost + extra
                         local node = nodes[nk]
                         if not node then
                             node = { x = nx, y = ny, z = nz, g = ng, parent = current_key }
@@ -461,18 +469,16 @@ local function search(from, to, margin, respect_blocked)
     end
     return nil
 end
--- What we remember first. If that finds nothing, plan again ignoring the memory: a
--- remembered obstacle can be wrong - the world changed, or the cell was marked
--- while the position was wrong - and reporting "no path" for somewhere we could
--- walk to is worse than finding out by walking into it. That second search is on an
--- empty map, so it is quick and always has an answer while the target is in the box.
+-- What we remember, then - if even that finds nothing, which means the start is
+-- walled in by memory - the same search ignoring the memory entirely. It cannot
+-- report "no path" for somewhere it could walk to.
 local function plan_path(from, to)
     if not (from and to and home) then return nil end
     if from.x == to.x and from.y == to.y and from.z == to.z then return {} end
     if to.y < home.y - CFG.climb - 2 or to.y > home.y + CFG.climb + 2 then return nil end
-    local path = search(from, to, CFG.plan_margin, true)
+    local path = search(from, to, CFG.plan_margin, false)
     if path then return path end
-    return search(from, to, CFG.plan_margin, false)
+    return search(from, to, CFG.plan_margin, true)
 end
 nav.plan_path = plan_path
 
