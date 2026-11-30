@@ -71,9 +71,13 @@ goes to that spot, keeping the height it is already at.
 ```lua
 sync lib
 sync survey
-survey depot -20 -20 20 20        -- name, then the two opposite corners
+survey depot -20 -20 20 20        -- name, then two opposite corners: x0 z0 x1 z1
 survey depot -20 -20 20 20 62     -- ... and the level to record
 ```
+
+The four numbers are **world coordinates** - the same ones F3 shows, and the ones
+the base reports for a turtle - not positions relative to the turtle. They are two
+opposite corners of the rectangle, and either order works.
 
 It flies one block above the level, records the block under each cell, writes
 `survey-depot.json` on the turtle, prints the summary and the map on a printer if
