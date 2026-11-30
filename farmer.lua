@@ -71,6 +71,17 @@ link.init{
     on_log = print,
 }
 
+-- clearmap forgets the cells we remember as blocked. A wrong memory costs a detour
+-- now rather than a dead end, but forgetting it is how a world that has been fixed
+-- gets noticed.
+link.on("clearmap", function()
+    nav.clear_blocked()
+    nav.save_state(true)
+    nav.note("obstacle map cleared")
+    link.event("clearmap", "forgot the remembered obstacles")
+    link.report()
+end)
+
 local function fail(msg)
     link.fatal(msg)                  -- tell the base why, then stop like error(msg, 0)
 end
@@ -102,6 +113,7 @@ local function link_up()
         facing = CFG.facing,
         state_file = CFG.state_file,
         log_file = CFG.log_file,
+        note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then
         -- a farmer does not need to navigate, so no position is a warning rather

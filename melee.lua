@@ -112,6 +112,7 @@ link.on("clearmap", function()
     nav.clear_blocked()
     nav.save_state(true)
     note("obstacle map cleared")
+    link.event("clearmap", "forgot the remembered obstacles")
     link.report()
 end)
 -- ---- at home: face the chest, drop, refuel -----------------------------------
@@ -303,6 +304,7 @@ local function main()
         gps_max_jump = CFG.gps_max_jump,
         max_blocked = CFG.max_blocked,
         home_on_start = CFG.home_on_start,
+        note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then fail(why) end
     if not link.start() then

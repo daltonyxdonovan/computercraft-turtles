@@ -70,6 +70,16 @@ link.init{
     on_log = print,
 }
 
+-- clearmap forgets the cells we remember as blocked: a surveyor bumps into walls
+-- while flying its rows, and a world that has been fixed should be re-learned
+link.on("clearmap", function()
+    nav.clear_blocked()
+    nav.save_state(true)
+    nav.note("obstacle map cleared")
+    link.event("clearmap", "forgot the remembered obstacles")
+    link.report()
+end)
+
 local note = nav.note
 local function fail(msg) link.fatal(msg) end
 -- ---- flying ----------------------------------------------------------------
@@ -176,6 +186,7 @@ local function main()
         role = "surveyor",
         state_file = "surveyor-state.json",
         log_file = "surveyor.log",
+        note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then fail(why) end
     if not link.start() then
