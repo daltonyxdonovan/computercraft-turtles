@@ -772,7 +772,8 @@ local function init(opts)
         if again then pos = again end
     end
     if not facing then
-        return false, 'cannot work out which way it faces - set facing = "west"'
+        return false, 'cannot work out which way it faces - set the facing to "west" '
+            .. "in the program's config"
     end
 
     if CFG.home_on_start ~= false or not home then

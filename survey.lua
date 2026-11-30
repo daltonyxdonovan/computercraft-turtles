@@ -26,6 +26,17 @@ if not (x0 and z0 and x1 and z1) then
     return
 end
 
+-- Tuning, the same shape as the other programs. Everything here used to be
+-- hard-coded, including the token, so this turtle could not be pointed at a base
+-- with a different secret - and there was nowhere to set a facing.
+local CFG = {
+    token      = "turtlenet",         -- must match controller.lua
+    heartbeat  = 5,                   -- seconds between status reports
+    facing     = nil,                 -- force a facing, e.g. "west"; nil = work it out
+    state_file = "surveyor-state.json",
+    log_file   = "surveyor.log",
+}
+
 -- The shared library, the same way every other program loads it.
 local function loadmod(mod)
     if require then
@@ -64,8 +75,8 @@ local link_state = {
 
 link.init{
     role = "surveyor",
-    token = "turtlenet",
-    heartbeat = 5,
+    token = CFG.token,
+    heartbeat = CFG.heartbeat,
     state = link_state,
     on_log = print,
 }
@@ -182,10 +193,18 @@ end
 
 -- ---- start -----------------------------------------------------------------
 local function main()
+    -- Check the modem first. Without one the base never hears this turtle, and it is
+    -- much clearer to be told that than to watch the turtle step one cell and back
+    -- working out which way it faces, and then stop.
+    if link.modems().wireless == 0 then
+        fail("no wireless modem - attach one, then run survey again")
+    end
+
     local ok, why = nav.init{
         role = "surveyor",
-        state_file = "surveyor-state.json",
-        log_file = "surveyor.log",
+        facing = CFG.facing,
+        state_file = CFG.state_file,
+        log_file = CFG.log_file,
         note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then fail(why) end
@@ -222,6 +241,9 @@ end
 
 local ok, err = pcall(main)
 if not ok then
+    -- the screen always, the log as well when there is one: a failure before the
+    -- position and the log file are ready must still say what happened
+    print("surveyor stopped: " .. tostring(err))
     note("stopped: " .. tostring(err))
     link.event("error", tostring(err))
 end

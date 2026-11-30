@@ -307,9 +307,12 @@ link.start = start
 
 -- report, then die like error(msg, 0). If the base asked us to stop, the report is
 -- a stop rather than an error: a turtle that stopped because it was told to must
--- not be shown as broken.
+-- not be shown as broken. The message is printed here as well, because a program's
+-- own logging may not be up yet when this is called (nav's note is silent until
+-- init has run) and a turtle that stops without saying why is a mystery.
 local function fatal(text)
     event(stop_requested and "stop" or "error", text)
+    print(tostring(text))
     error(tostring(text), 0)
 end
 link.fatal = fatal
