@@ -71,6 +71,7 @@ local function fail(msg) link.fatal(msg) end
 
 local mode, target, after = "idle", nil, nil
 local hunt_moves = 0
+local idle_steps = 0                  -- hunt steps that arrived without moving
 
 local set_mode                        -- forward: defined with the mode code below
 
@@ -186,7 +187,10 @@ end
 set_mode = function(m, tgt, aft)
     mode, target, after = m, tgt, aft
     nav.abort_route()
-    if m == "hunt" then hunt_moves = 0 end
+    if m == "hunt" then
+        hunt_moves = 0
+        idle_steps = 0
+    end
     note("mode: " .. m .. (tgt and (" -> " .. nav.pos_str(tgt)) or ""))
     link.state(m)
 end
@@ -207,7 +211,10 @@ local function pick_waypoint()
     for _ = 1, 8 do
         local x = h.x + math.random(-CFG.radius, CFG.radius)
         local z = h.z + math.random(-CFG.radius, CFG.radius)
-        if not nav.is_blocked(x, h.y, z) then
+        -- not the cell we are standing on: a route to where we already are is
+        -- empty, which arrives instantly, and arriving instantly for ever is a
+        -- turtle that stands still and swings at the air
+        if not nav.is_blocked(x, h.y, z) and not nav.at({ x = x, y = h.y, z = z }) then
             if nav.plan_route(nav.pos(), { x = x, y = h.y, z = z }) then
                 return { x = x, y = h.y, z = z }
             end
@@ -244,9 +251,18 @@ local function hunt_step()
     local res, why = nav.route_step()
     if res == "moving" then
         hunt_moves = hunt_moves + 1
+        idle_steps = 0
         if hunt_moves % CFG.scan_every == 0 then scan_around() end
     elseif res == "arrived" then
         scan_around()
+        -- arriving without having moved anywhere means the waypoint was no good:
+        -- count it, so a hunt that is going round in circles says so instead of
+        -- swinging at the air for ever
+        idle_steps = idle_steps + 1
+        if idle_steps > 8 then
+            link.event("stuck", "not getting anywhere - giving up on hunting")
+            set_mode("idle")
+        end
     elseif res == false then
         link.event("stuck", tostring(why))
         if why == "no fuel" then

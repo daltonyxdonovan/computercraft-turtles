@@ -135,6 +135,7 @@ nav.free_slots = free_slots
 -- disagrees with us after that is ignored, and reported, and we keep counting.
 local gps_state, gps_reason = "unknown", nil    -- unknown | trusted | bad | off
 local gps_fixes, gps_bad = 0, 0
+local gps_rejected = nil                        -- the fix we refused last time
 
 local function gps_fix()
     if not CFG.gps or not (gps and gps.locate) then return nil end
@@ -185,10 +186,26 @@ local function gps_sync()
     gps_fixes = gps_fixes + 1
     local jump = math.abs(p.x - pos.x) + math.abs(p.y - pos.y) + math.abs(p.z - pos.z)
     if jump > CFG.gps_max_jump then
+        -- A fix that disagrees once is a bad reading. The *same* fix twice is not:
+        -- a persistent disagreement means the dead reckoning is what is wrong - a
+        -- turn that did not happen, say - and the turtle would otherwise steer off
+        -- in the wrong direction forever with a perfectly consistent belief, while
+        -- every honest fix is thrown away as noise.
+        if gps_rejected and gps_rejected.x == p.x and gps_rejected.y == p.y
+            and gps_rejected.z == p.z then
+            note(("gps resync %s -> %s: what we counted was wrong, not the tower")
+                :format(pos_str(pos), pos_str(p)))
+            pos = p
+            gps_rejected = nil
+            gps_mark("trusted", nil)
+            return true
+        end
+        gps_rejected = p
         gps_bad = gps_bad + 1
         gps_mark("bad", ("off by %d: %s vs %s"):format(jump, pos_str(pos), pos_str(p)))
         return false
     end
+    gps_rejected = nil
     gps_mark("trusted", nil)
     if jump > 0 then
         note(("gps correction %s -> %s"):format(pos_str(pos), pos_str(p)))
