@@ -135,8 +135,15 @@ local CFG = {
     carry       = 0,      -- most fuel items to load (0 = every free slot, 64 each)
     lap_wait    = 15,     -- seconds to idle between laps
     facing      = "east", -- the ferry starts facing east, its fuel chest in front
+    climb       = 24,     -- how far above/below home it will fly to reach a chest
 }
 ```
+
+`climb` matters: nav refuses any target more than `climb + 2` blocks from **home**
+in height, so a chest up a tower or down a shaft is "unreachable" no matter how open
+the route is. The ferry plans a route to every stop at startup, so that is named
+before the first lap (`route to chest-a: NO PATH (from ... to ..., climb 24)`), not
+discovered mid-trip.
 
 Add any fuel the chests hold to `CFG.fuel_values` (the classic values are there:
 coal 80, charcoal 80, coal block 800, blaze rod 120, lava bucket 1000), so the

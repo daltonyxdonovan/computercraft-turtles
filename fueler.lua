@@ -66,6 +66,12 @@ local CFG = {
         ["minecraft:lava_bucket"] = 1000,
     },
 
+    -- How far above or below home the ferry will fly to reach a chest. The base and
+    -- the chests are often at different heights, and nav refuses any target more
+    -- than this far from home, so give it room: a chest the ferry cannot plan a
+    -- route to is reported as unreachable before it moves a single block.
+    climb       = 24,
+
     -- the base link (lib/link.lua) and the position it reports (lib/nav.lua)
     token       = "turtlenet",           -- must match controller.lua
     heartbeat   = 5,                     -- seconds between status reports
@@ -506,6 +512,9 @@ local function do_stop(st)
         if had == nil then
             return ("%s (source): no chest in front"):format(st.name)
         end
+        if fuel_level() <= 0 then
+            link.event("error", "out of fuel - the source chest should be in front at home")
+        end
         return ("%s (source): %s fuel, loaded %s, tank +%d")
             :format(st.name, fmt(fuel), tostring(loaded or 0), gained)
     end
@@ -546,7 +555,8 @@ local function lap()
         local ok, why = visit(st)
         if not ok then
             if why == "stopped" then break end
-            note(("lap %d: %s unreachable: %s"):format(lap_no, st.name, tostring(why)))
+            note(("lap %d: %s unreachable from %s: %s")
+                :format(lap_no, st.name, nav.pos_str(nav.pos()), tostring(why)))
             link.event("stuck", ("%s unreachable: %s"):format(st.name, tostring(why)))
             lines[#lines + 1] = st.name .. " unreachable"
         else
@@ -576,13 +586,14 @@ local function main()
     local ok, why = nav.init{
         role = "fueler",
         facing = CFG.facing,
+        climb = CFG.climb,             -- how high above/below home it may fly
         state_file = CFG.state_file,
         log_file = CFG.log_file,
         note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then fail(why) end
 
-    -- the stops are named waypoints too, so the base can `goto fuel-1` and the map
+    -- the stops are named waypoints too, so the base can `goto chest-a` and the map
     -- knows where they are
     local wp = {}
     for _, st in ipairs(STATIONS) do
@@ -594,6 +605,26 @@ local function main()
         fail("no wireless modem - the base cannot reach this turtle")
     end
     load_levels()
+
+    -- A plan to every stop up front, so one the planner cannot reach is named here,
+    -- before the first lap, instead of turning up mid-trip. "no path" at this point
+    -- is almost always a height the climb limit refuses, or a stop cell that is not
+    -- free - neither of which is anything the ferry can fix by moving.
+    for _, st in ipairs(STATIONS) do
+        if not st.home then
+            local cell = station_cell(st)
+            local route = cell and nav.plan_route(nav.pos(), cell)
+            if route then
+                note(("route to %s: %d moves"):format(st.name, #route))
+            else
+                note(("route to %s: NO PATH (from %s to %s, climb %d)")
+                    :format(st.name, nav.pos_str(nav.pos()),
+                        cell and nav.pos_str(cell) or "?", CFG.climb))
+                link.event("fuel", ("cannot plan a route to %s - height or a blocked cell")
+                    :format(st.name))
+            end
+        end
+    end
 
     note(("fueler ready: %d stops (%d source), carrying %s fuel, tank %s")
         :format(#STATIONS, SOURCES, tostring(held_fuel()), tostring(nav.fuel())))
