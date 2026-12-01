@@ -12,6 +12,7 @@
 --   sync miner             -> ./miner.lua
 --   sync controller        -> ./controller.lua
 --   sync melee             -> ./melee.lua
+--   sync fueler            -> ./fueler.lua
 --   sync lib               -> ./lib/  (every file lib/FILES lists)
 --   sync farmer startup    -> ./startup
 --   sync old/farmer-v1     -> ./farmer-v1.lua
@@ -238,6 +239,7 @@ local function usage()
     print("  sync miner             -> ./miner.lua")
     print("  sync controller        -> ./controller.lua")
     print("  sync melee             -> ./melee.lua")
+    print("  sync fueler            -> ./fueler.lua")
     print("  sync lib               -> ./lib/nav.lua and ./lib/link.lua")
     print("  sync farmer startup    -> ./startup")
     print("  sync old/farmer-v1     -> ./farmer-v1.lua")

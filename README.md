@@ -1,7 +1,8 @@
 # ComputerCraft turtles
 
-CC:Tweaked turtle programs for Minecraft: a wheat farm, a quarry miner, and a
-base controller with an advanced wireless melee turtle.
+CC:Tweaked turtle programs for Minecraft: a wheat farm, a quarry miner, a recon
+surveyor and a fuel ferry, and a base controller with an advanced wireless melee
+turtle.
 
 ## Install on a computer or turtle
 
@@ -21,6 +22,7 @@ sync melee                 -- ./melee.lua (the melee turtle)
 sync farmer                -- ./farmer.lua
 sync miner                 -- ./miner.lua
 sync survey                -- ./survey.lua (the recon turtle)
+sync fueler                -- ./fueler.lua (the fuel ferry)
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -46,6 +48,7 @@ terminal it says whether the file was installed, updated or already current.
 | `lib/link.lua`       | Shared base-station protocol (`link`).                          |
 | `lib/scan.lua`       | Shared block recording and rendering (`scan`).                  |
 | `survey.lua`         | Recon: flies a rectangle and maps one level of it.              |
+| `fueler.lua`         | The fuel ferry: tops up the fuel chests at its named stops.     |
 | `navcheck.lua`       | Ask a turtle what is wrong with it, in plain English.           |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
@@ -91,10 +94,71 @@ is drawn with one character per block - `#` stone, `~` water, `L` logs, `C`
 chests, and the first letter of the name for anything else - and the JSON keeps
 the real block names, so a survey doubles as a blueprint source.
 
+## The fuel ferry
+
+`fueler.lua` is the fleet's fuel run. It walks a list of named stops and looks after
+the fuel at each one: a stop marked `source` is where it loads up (and refuels
+itself), a stop with a `target` is restocked up to that level out of what it is
+carrying, and any other stop is just read. Every level is kept in
+`fueler-levels.json`, so "how much was there last time" survives a restart, and
+reported to the base and written to `fueler.log`.
+
+Park it on the **first stop's cell, facing east**, with the fuel chest directly in
+front of it - that stop is where it fills its own tank and its cargo:
+
+```lua
+sync lib
+sync fueler
+fueler
+```
+
+The stops are **world coordinates** - the numbers F3 shows, and the ones the base
+reports for a turtle - not positions relative to the turtle. `facing` is the side
+the chest is on once the turtle is standing on that stop, and `target` is in fuel
+units, the same scale `turtle.getFuelLevel()` uses, so `4000` is fifty coal. Tuning
+is at the top of the file:
+
+```lua
+local CFG = {
+    stations = {
+        { name = "depot",  x = 0,   y = 64, z = 0,   facing = "east", source = true },
+        { name = "quarry", x = 16,  y = 64, z = -24, facing = "west", target = 4000 },
+        { name = "farm",   x = -10, y = 64, z = 8,   facing = "east", target = 2000 },
+    },
+    fuel_item   = "minecraft:coal", -- the fuel the ferry carries; any fuel item is taken
+    fuel_target = 2000,   -- top the ferry's own tank up to this at the source
+    reserve     = 300,    -- top the ferry's own tank up from its cargo below this
+    carry       = 0,      -- most fuel items to load (0 = every free slot, 64 each)
+    lap_wait    = 15,     -- seconds to idle between laps
+    facing      = "east", -- the ferry starts facing east, its fuel chest in front
+}
+```
+
+Add any fuel the chests hold to `CFG.fuel_values` (the classic values are there:
+coal 80, charcoal 80, coal block 800, blaze rod 120, lava bucket 1000), so the
+levels add up the way `turtle.getFuelLevel()` counts them. A GPS tower in range is
+all the ferry needs to find its way; it never digs, so a stop it cannot reach is
+reported and left for the next lap rather than drifted past.
+
+One line is printed for every stop, each lap:
+
+```
+lap 1: depot (source): 0 fuel, loaded 192, tank +1920
+lap 1: quarry: 1600 -> 4000 fuel, 50 items (target 4000, +30)
+lap 1: farm: 0 -> 2000 fuel, 25 items (target 2000, +25)
+```
+
+`X -> Y fuel` is the chest's level before and after, in fuel units, and `+N` is how
+many items went in. The ferry is not a fighter: it refuels itself out of its own
+cargo, so it keeps enough to get home. On the base it answers `stop`/`status`/
+`goto`/`sethome`/`drop`/`refuel`/`clearmap`, plus two of its own: `run` starts a lap
+now, and `levels` prints the levels it has recorded.
+
+
 ## The shared library
 
 `lib/link.lua` (the base protocol) is used by every program, and `lib/nav.lua`
-(position and navigation) by the farmer and the miner - melee keeps its own copy of
+(position and navigation) by the farmer, the miner, the surveyor and the fueler - melee keeps its own copy of
 that side, which is where `nav.lua` was extracted from. Run `sync lib` once per
 computer before syncing a program. Loading is idempotent: `init()` resets
 everything, so a turtle that runs two programs in one shell session cannot inherit
