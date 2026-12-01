@@ -67,10 +67,12 @@ local CFG = {
     },
 
     -- How far above or below home the ferry will fly to reach a chest. The base and
-    -- the chests are often at different heights, and nav refuses any target more
-    -- than this far from home, so give it room: a chest the ferry cannot plan a
-    -- route to is reported as unreachable before it moves a single block.
-    climb       = 24,
+    -- the chests are often at different heights - a base on a tower against chests
+    -- on the ground, say - and nav refuses any target more than this far from home,
+    -- so give it room. A chest the ferry cannot plan a route to is reported, with
+    -- the height difference, before it moves a single block.
+    climb       = 64,
+    node_limit  = 16000,  -- A* expansions before it gives up (nav default 3000)
 
     -- the base link (lib/link.lua) and the position it reports (lib/nav.lua)
     token       = "turtlenet",           -- must match controller.lua
@@ -587,6 +589,7 @@ local function main()
         role = "fueler",
         facing = CFG.facing,
         climb = CFG.climb,             -- how high above/below home it may fly
+        node_limit = CFG.node_limit,   -- give the planner room on a busy map
         state_file = CFG.state_file,
         log_file = CFG.log_file,
         note = print,                  -- so the turtle's own screen shows what it is doing
@@ -606,22 +609,30 @@ local function main()
     end
     load_levels()
 
-    -- A plan to every stop up front, so one the planner cannot reach is named here,
-    -- before the first lap, instead of turning up mid-trip. "no path" at this point
-    -- is almost always a height the climb limit refuses, or a stop cell that is not
-    -- free - neither of which is anything the ferry can fix by moving.
+    -- Where the ferry thinks it is, and every stop as it sees it. A stop the planner
+    -- will not reach is named here, before the first lap, with the reason - instead
+    -- of turning up as an unexplained "unreachable" in the middle of a trip.
+    local here = nav.pos()
+    note(("home %s facing %s, tank %s"):format(
+        nav.pos_str(nav.home()), tostring(nav.facing()), tostring(nav.fuel())))
     for _, st in ipairs(STATIONS) do
         if not st.home then
             local cell = station_cell(st)
-            local route = cell and nav.plan_route(nav.pos(), cell)
+            local dx, dy, dz = cell.x - here.x, cell.y - here.y, cell.z - here.z
+            local route = nav.plan_route(here, cell)
             if route then
-                note(("route to %s: %d moves"):format(st.name, #route))
+                note(("  route to %s: stand %s facing %s (d %d,%d,%d) - %d moves")
+                    :format(st.name, nav.pos_str(cell), tostring(st.facing), dx, dy, dz, #route))
             else
-                note(("route to %s: NO PATH (from %s to %s, climb %d)")
-                    :format(st.name, nav.pos_str(nav.pos()),
-                        cell and nav.pos_str(cell) or "?", CFG.climb))
-                link.event("fuel", ("cannot plan a route to %s - height or a blocked cell")
-                    :format(st.name))
+                local reason
+                if math.abs(dy) > CFG.climb + 2 then
+                    reason = ("%d from home in height, climb is %d"):format(dy, CFG.climb)
+                else
+                    reason = "the planner gave up (remembered blocks or its search cap)"
+                end
+                note(("  route to %s: stand %s facing %s (d %d,%d,%d) - NO PATH: %s")
+                    :format(st.name, nav.pos_str(cell), tostring(st.facing), dx, dy, dz, reason))
+                link.event("fuel", ("cannot plan a route to %s: %s"):format(st.name, reason))
             end
         end
     end

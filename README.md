@@ -135,15 +135,24 @@ local CFG = {
     carry       = 0,      -- most fuel items to load (0 = every free slot, 64 each)
     lap_wait    = 15,     -- seconds to idle between laps
     facing      = "east", -- the ferry starts facing east, its fuel chest in front
-    climb       = 24,     -- how far above/below home it will fly to reach a chest
+    climb       = 64,     -- how far above/below home it will fly to reach a chest
+    node_limit  = 16000,  -- A* expansions before it gives up (nav default 3000)
 }
 ```
 
 `climb` matters: nav refuses any target more than `climb + 2` blocks from **home**
-in height, so a chest up a tower or down a shaft is "unreachable" no matter how open
-the route is. The ferry plans a route to every stop at startup, so that is named
-before the first lap (`route to chest-a: NO PATH (from ... to ..., climb 24)`), not
-discovered mid-trip.
+in height, so a chest on top of a tower or down a shaft is refused no matter how
+open the route is. At startup the ferry prints its home and every stop the way the
+planner sees it, with the height difference, so a refused stop is obvious:
+
+```
+home -240,70,-50 facing east, tank 100
+  route to chest-a: stand -227,71,-56 facing east (d 13,1,-6) - 20 moves
+  route to chest-b: stand -234,70,-37 facing east (d 6,0,13) - NO PATH: 28 from home in height, climb is 64
+```
+
+`d x,y,z` is the stop relative to the ferry: a large `dy` against the `climb` is
+the fix, otherwise the stop cell is not somewhere the planner can reach.
 
 Add any fuel the chests hold to `CFG.fuel_values` (the classic values are there:
 coal 80, charcoal 80, coal block 800, blaze rod 120, lava bucket 1000), so the
