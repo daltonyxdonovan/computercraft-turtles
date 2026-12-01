@@ -15,34 +15,36 @@
 --   sync fueler
 --   fueler
 --
--- Park the turtle on the first stop's cell, facing east (CFG.facing), with the fuel
--- chest directly in front of it - that first stop is where it loads up. A GPS tower
--- in range is all it needs to find its way between the stops. It never digs, so it
--- goes round obstacles rather than through them, and a stop it cannot reach is
--- reported and left for the next lap instead of being drifted past. It links to the
--- base automatically, so it shows on the monitors like the other turtles, and it
--- answers stop/status/goto/sethome/drop/refuel/clearmap as well as its own `run`
--- and `levels`.
+-- Park it on its home base, facing east (CFG.facing) with its own fuel source chest
+-- directly in front of it. A GPS tower in range is all it needs to find its way to
+-- each chest it stocks. It never digs, so it goes round obstacles rather than
+-- through them, and a chest it cannot reach is reported and left for the next lap
+-- instead of being drifted past. It links to the base automatically, so it shows on
+-- the monitors like the other turtles, and it answers stop/status/goto/sethome/
+-- drop/refuel/clearmap as well as its own `run` and `levels`.
 --
--- The first stop is the ferry's home: it starts there, parked facing `facing` with
--- the fuel chest on the side it is facing.
+-- The first stop is home: given no coordinates, it is wherever the turtle is parked,
+-- so the source chest is simply in front of it and it comes back here to load up.
 
 local CFG = {
-    -- The stops, visited in this order. `x`, `y`, `z` are the cell the turtle
-    -- STANDS on, and `facing` is the way it turns to reach the chest. Both fuel
-    -- chests here are read from their WEST side, so the turtle stands on the block
-    -- west of each and faces east at the chest.
+    -- The stops, visited in this order. A stop is either the ferry's own home (set
+    -- `home = true` and give no coordinates: it is wherever the turtle is parked) or
+    -- a chest to stock, given as the cell the turtle STANDS on plus the way it turns
+    -- to reach the chest. Both chests below are read from their WEST side, so the
+    -- turtle stands on the block west of each and faces east at it.
     --
-    -- The turtle starts on the FIRST stop's cell, facing `facing` with the chest in
-    -- front of it. `source = true` is where the fuel comes from: the turtle loads up
-    -- there and refuels itself. `target = N` is a stop to keep topped up, in fuel
-    -- units (the same scale turtle.getFuelLevel() uses). A stop with neither is read
-    -- and recorded only.
+    -- `source = true` marks the ferry's own fuel: it loads up there and refuels
+    -- itself. `target = N` is a chest to keep topped up, in fuel units (the same
+    -- scale turtle.getFuelLevel() uses). A stop with neither is read and recorded
+    -- only.
     stations = {
-        -- the chest at -226,71,-56, read from its west side; the ferry loads here
-        { name = "fuel-1", x = -227, y = 71, z = -56, facing = "east", source = true },
-        -- the chest at -233,70,-37, read from its west side; kept topped up
-        { name = "fuel-2", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
+        -- home: the ferry starts here, facing `facing`, its own source chest in
+        -- front of it (east). It comes back here every lap to load up.
+        { name = "home", home = true, facing = "east", source = true },
+        -- the chest at -226,71,-56, read from its west side; stocked to 4000 fuel
+        { name = "chest-a", x = -227, y = 71, z = -56, facing = "east", target = 4000 },
+        -- the chest at -233,70,-37, read from its west side; stocked to 4000 fuel
+        { name = "chest-b", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
     },
 
     fuel_item   = "minecraft:coal", -- the fuel the ferry is expected to carry and
@@ -397,19 +399,22 @@ do
         if type(st) ~= "table" then
             fail(("station %d is not a table"):format(i))
         end
-        local x, y, z = tonumber(st.x), tonumber(st.y), tonumber(st.z)
-        if not (x and y and z) then
-            fail(("station %d (%s) needs x, y and z"):format(i, tostring(st.name or "?")))
-        end
         local entry = {
             name   = tostring(st.name or ("stop " .. i)),
-            x      = math.floor(x),
-            y      = math.floor(y),
-            z      = math.floor(z),
             facing = nav.normalize_dir(st.facing),
             source = st.source and true or false,
             target = tonumber(st.target),
         }
+        if st.home then
+            entry.home = true             -- the cell the turtle is parked on
+        else
+            local x, y, z = tonumber(st.x), tonumber(st.y), tonumber(st.z)
+            if not (x and y and z) then
+                fail(("station %d (%s) needs x, y and z, or home = true")
+                    :format(i, tostring(st.name or "?")))
+            end
+            entry.x, entry.y, entry.z = math.floor(x), math.floor(y), math.floor(z)
+        end
         if entry.source then SOURCES = SOURCES + 1 end
         if entry.target then TARGETS = TARGETS + 1 end
         STATIONS[#STATIONS + 1] = entry
@@ -463,10 +468,19 @@ link.on("sethome", function()
 end)
 
 -- ---- one stop ---------------------------------------------------------------
+-- the cell a stop is visited on: a fixed one, or home (wherever the turtle is
+-- parked, which it took from GPS when it started)
+local function station_cell(st)
+    if st.home then return nav.home() end
+    return { x = st.x, y = st.y, z = st.z }
+end
+
 -- walk to the stop and face its chest. Returns true, or false and why.
 local function visit(st)
-    if not nav.at({ x = st.x, y = st.y, z = st.z }) then
-        local ok, why = nav.go({ x = st.x, y = st.y, z = st.z }, { on_step = step_tick })
+    local cell = station_cell(st)
+    if not cell then return false, "no home position yet" end
+    if not nav.at(cell) then
+        local ok, why = nav.go({ x = cell.x, y = cell.y, z = cell.z }, { on_step = step_tick })
         if not ok then return false, why end
     end
     if st.facing then nav.face(st.facing) end
@@ -572,7 +586,7 @@ local function main()
     -- knows where they are
     local wp = {}
     for _, st in ipairs(STATIONS) do
-        wp[st.name] = { x = st.x, y = st.y, z = st.z }
+        if not st.home then wp[st.name] = { x = st.x, y = st.y, z = st.z } end
     end
     nav.set_waypoints(wp)
 

@@ -103,8 +103,8 @@ carrying, and any other stop is just read. Every level is kept in
 `fueler-levels.json`, so "how much was there last time" survives a restart, and
 reported to the base and written to `fueler.log`.
 
-Park it on the **first stop's cell, facing east**, with the fuel chest directly in
-front of it - that stop is where it fills its own tank and its cargo:
+Park it on its **home base, facing east**, with its own fuel source chest directly in
+front of it; it comes back here every lap to load:
 
 ```lua
 sync lib
@@ -112,18 +112,22 @@ sync fueler
 fueler
 ```
 
-The stops are **world coordinates** - the numbers F3 shows, and the ones the base
-reports for a turtle - not positions relative to the turtle. `facing` is the side
-the chest is on once the turtle is standing on that stop, and `target` is in fuel
-units, the same scale `turtle.getFuelLevel()` uses, so `4000` is fifty coal. Tuning
-is at the top of the file:
+A stop to stock is given as the cell the turtle **stands on** - world coordinates,
+the numbers F3 shows, and the ones the base reports for a turtle. `home` has no
+coordinates: it is the cell the turtle is parked on. `facing` is the side the chest
+is on once the turtle is standing there, and `target` is in fuel units, the same
+scale `turtle.getFuelLevel()` uses, so `4000` is fifty coal. Tuning is at the top of
+the file:
 
 ```lua
 local CFG = {
     stations = {
-        -- both chests are read from their west side: stand west, face east
-        { name = "fuel-1", x = -227, y = 71, z = -56, facing = "east", source = true },
-        { name = "fuel-2", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
+        -- home: no coordinates - the cell the turtle is parked on, its own source
+        -- chest in front of it. It loads and refuels here.
+        { name = "home", home = true, facing = "east", source = true },
+        -- the chests to keep stocked, read from their west side (stand west, face east)
+        { name = "chest-a", x = -227, y = 71, z = -56, facing = "east", target = 4000 },
+        { name = "chest-b", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
     },
     fuel_item   = "minecraft:coal", -- the fuel the ferry carries; any fuel item is taken
     fuel_target = 2000,   -- top the ferry's own tank up to this at the source
@@ -143,8 +147,9 @@ reported and left for the next lap rather than drifted past.
 One line is printed for every stop, each lap:
 
 ```
-lap 1: fuel-1 (source): 0 fuel, loaded 192, tank +1920
-lap 1: fuel-2: 1600 -> 4000 fuel, 50 items (target 4000, +30)
+lap 1: home (source): 0 fuel, loaded 192, tank +1920
+lap 1: chest-a: 1600 -> 4000 fuel, 50 items (target 4000, +30)
+lap 1: chest-b: 0 -> 4000 fuel, 50 items (target 4000, +50)
 ```
 
 `X -> Y fuel` is the chest's level before and after, in fuel units, and `+N` is how
