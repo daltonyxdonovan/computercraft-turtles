@@ -21,7 +21,7 @@
 -- through them, and a chest it cannot reach is reported and left for the next lap
 -- instead of being drifted past. It links to the base automatically, so it shows on
 -- the monitors like the other turtles, and it answers stop/status/goto/sethome/
--- drop/refuel/clearmap as well as its own `run` and `levels`.
+-- clearmap/home as well as its own `run` and `levels`.
 --
 -- The first stop is home: given no coordinates, it is wherever the turtle is parked,
 -- so the source chest is simply in front of it and it comes back here to load up.
@@ -152,10 +152,14 @@ end
 
 local note = nav.note                -- prints, and appends to CFG.log_file
 
--- the callback nav.go calls between moves: answer the base, and turn a stop into
--- nav.stop() so a long walk is cut short rather than finished first
+-- the callback nav.go calls between moves: answer the base, save what we have
+-- learned about the world, and turn a stop into nav.stop() so a long walk is cut
+-- short rather than finished first. Saving here (not just between laps) is what
+-- makes the ferry remember an obstacle it bumped into even if it never reaches a
+-- quiet moment.
 local function step_tick()
     link.tick()
+    nav.tick()
     if link.stop_requested() then nav.stop() end
 end
 
@@ -460,11 +464,22 @@ end
 -- status, stop, link, scan and waypoints are lib/link.lua's; it refuses anything
 -- without a handler here, out loud.
 local run_now = false
+local go_home_now = false
 local lap_no = 0
 
 link.on("run", function()
     run_now = true                  -- cut the idle wait short and start a lap now
     link.event("run", "starting a lap now")
+end)
+
+-- `home` from the base: abandon whatever we are doing and head back to the base.
+-- nav.stop() drops the route in progress; the main loop picks this up next and
+-- walks home. (Without this the fueler just refused "home" out loud, while the
+-- base still logged that it had sent it.)
+link.on("home", function()
+    go_home_now = true
+    nav.stop()
+    link.event("home", "heading home")
 end)
 
 link.on("levels", function()
@@ -513,6 +528,30 @@ local function visit(st)
     end
     if st.facing then nav.face(st.facing) end
     return true
+end
+
+-- the ferry's own home stop: its base, with the source chest in front of it
+local HOME_STOP
+for _, st in ipairs(STATIONS) do
+    if st.home then HOME_STOP = st; break end
+end
+
+-- what `home` does: go back to the base and face the source chest. Reports which
+-- way it went, and where it ended up, so "headed home" is never just a claim.
+local function go_home()
+    if not HOME_STOP then
+        link.event("error", "no home stop to go to")
+        return
+    end
+    link.state("home")
+    local ok, why = visit(HOME_STOP)
+    link.report()
+    if ok then
+        link.event("home", ("at home %s facing %s")
+            :format(nav.pos_str(nav.pos()), tostring(nav.facing())))
+    else
+        link.event("stuck", "home: " .. tostring(why))
+    end
 end
 
 -- read a stop and act on it: a source is loaded and the ferry refuels itself, a
@@ -610,6 +649,10 @@ local function main()
         facing = CFG.facing,
         climb = CFG.climb,             -- how high above/below home it may fly
         node_limit = CFG.node_limit,   -- give the planner room on a busy map
+        -- The ferry's base is fixed, so keep the recorded home: with home_on_start
+        -- (the default) a reboot mid-lap would take wherever it woke up as home, and
+        -- every trip to "home" would then aim at the wrong cell.
+        home_on_start = false,
         state_file = CFG.state_file,
         log_file = CFG.log_file,
         note = print,                  -- so the turtle's own screen shows what it is doing
@@ -665,11 +708,17 @@ local function main()
     print_levels()
 
     while not link.stop_requested() do
-        lap()
+        if go_home_now then
+            go_home_now = false
+            go_home()                   -- the base asked for `home`
+        else
+            lap()
+        end
 
-        -- idle between laps, but stay reachable; `run` cuts the wait short
+        -- idle between laps, but stay reachable; `run` and `home` cut the wait short
         local waited = 0
-        while not run_now and not link.stop_requested() and waited < CFG.lap_wait do
+        while not run_now and not go_home_now and not link.stop_requested()
+            and waited < CFG.lap_wait do
             link.tick()
             nav.tick()
             os.sleep(1)

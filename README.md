@@ -193,9 +193,14 @@ cargo, so it keeps enough to get home.
 Every stop is pinged to the base as a `fuel` event as it is read or restocked, and
 one more a lap carries every stop's level, so the base event log reads as a fuel
 report and the speakers chime. From the base, `fuel [id]` sends the ferry on a lap
-now and `levels [id]` asks for the levels it has recorded; it also answers `stop`/
-`status`/`goto`/`sethome`/`drop`/`refuel`/`clearmap`, plus its own `run` and
-`levels`.
+now, `home [id]` sends it back to its base, and `levels [id]` asks for the levels it
+has recorded; it also answers `stop`/`status`/`goto`/`sethome`/`clearmap`.
+
+The ferry keeps the home it recorded (`home_on_start = false`), so a reboot in the
+middle of a lap does not move its base: `home`, and the source stop that starts each
+lap, always aim at the cell it was first started on. Move its base by parking it
+there and running `sethome` on the base, or delete `fueler-state.json` before the
+next start (then it takes the cell it starts on).
 
 
 ## The shared library
