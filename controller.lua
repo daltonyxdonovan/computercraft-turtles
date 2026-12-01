@@ -14,8 +14,8 @@
 -- Commands: help, list, select <id|name>, hunt [id], home [id], stop [id],
 -- status [id], goto <x y z|point> [id], point <name> [x y z], points,
 -- unpoint <name>, map on|off|survey, surveys, sethome [id], drop [id],
--- refuel [id], clearmap [id], scan, relay <side> on|off|status, report,
--- sound <name>, save, load, clear, quit.
+-- refuel [id], clearmap [id], fuel [id], levels [id], scan, relay <side>
+-- on|off|status, report, sound <name>, save, load, clear, quit.
 
 local PROTOCOL = "turtlenet"
 local VERSION = 1
@@ -213,6 +213,8 @@ local function cue(kind)
         play("minecraft:ui.button.click", 0.5, 1)
     elseif kind == "lowfuel" then
         play("minecraft:block.note_block.bass", 1, 0.7)
+    elseif kind == "fuel" then
+        play("minecraft:block.note_block.pling", 0.8, 1.2)
     elseif kind == "offline" then
         play("minecraft:block.note_block.bass", 1, 0.5)
     elseif kind == "event" then
@@ -291,6 +293,7 @@ local function snapshot()
             id = id, role = t.role, name = t.name, state = t.state,
             pos = t.pos, home = t.home, facing = t.facing, fuel = t.fuel,
             hits = t.hits, inv = t.inv, blocked = t.blocked, gps = t.gps,
+            stations = t.stations,
             last_event = t.last_event, last_seen = t.last_seen,
         }
     end
@@ -550,7 +553,7 @@ local function draw_status(entry)
     if touch then
         local labels = {
             { "HUNT", "hunt" }, { "HOME", "home" }, { "STOP", "stop" },
-            { "STATUS", "status" }, { "SCAN", "scan" },
+            { "FUEL", "fuel" }, { "STATUS", "status" }, { "SCAN", "scan" },
         }
         local parts, x = {}, 1
         for _, b in ipairs(labels) do
@@ -826,6 +829,7 @@ local function on_status(sender, msg)
     t.inv = tonumber(msg.inv) or t.inv
     t.blocked = tonumber(msg.blocked) or t.blocked
     t.gps = msg.gps
+    if type(msg.stations) == "table" then t.stations = msg.stations end
     if type(msg.survey) == "table" and msg.survey.name then
         surveys[msg.survey.name] = msg.survey
         last_survey = msg.survey.name
@@ -864,7 +868,8 @@ local function on_event(sender, msg)
     end
     t.role = msg.role or t.role or "?"
     t.name = msg.name or t.name
-    if tostring(msg.kind or "") == "error" then t.state = "error" end
+    local kind = tostring(msg.kind or "")
+    if kind == "error" then t.state = "error" end
     t.pos = msg.pos or t.pos
     t.home = msg.home or t.home
     t.facing = msg.facing or t.facing
@@ -886,7 +891,7 @@ local function on_event(sender, msg)
     end
     log_event(("%s %s"):format(label_of(sender, t),
         tostring(msg.text or msg.kind or "event")), msg.colour)
-    cue("event")
+    cue(kind == "fuel" and "fuel" or "event")
     dirty = true
 end
 
@@ -948,7 +953,7 @@ end
 local function run_command(cmd, words)
     if cmd == "help" then
         say("devices | list | select <id|name> | scan")
-        say("hunt/home/stop/status [id]")
+        say("hunt/home/stop/status [id] | fuel/levels [id]")
         say("goto <x y z|point> [id] | map on|off|survey")
         say("point <name> [x y z] | points | unpoint <name> | surveys")
         say("sethome/drop/refuel/clearmap [id]")
@@ -991,6 +996,21 @@ local function run_command(cmd, words)
         local t = target_of(words[2])
         command(t, cmd)
         say(("%s -> %s"):format(cmd, label_of(t.id, t)))
+    elseif cmd == "fuel" or cmd == "run" then
+        -- the fuel ferry's own commands: "run" starts a lap now, "levels" asks for
+        -- the levels it has recorded. Both are just passed on to the turtle.
+        local t = target_of(words[2])
+        command(t, "run")
+        say(("fuel run -> %s"):format(label_of(t.id, t)))
+    elseif cmd == "levels" then
+        local t = target_of(words[2])
+        command(t, "levels")
+        say(("levels -> %s"):format(label_of(t.id, t)))
+        if type(t.stations) == "table" then
+            for _, s in ipairs(t.stations) do
+                say(("  %-12s %s fuel"):format(tostring(s.name), tostring(s.fuel)))
+            end
+        end
     elseif cmd == "point" then
         local name = words[2]
         if not name then

@@ -121,9 +121,9 @@ is at the top of the file:
 ```lua
 local CFG = {
     stations = {
-        { name = "depot",  x = 0,   y = 64, z = 0,   facing = "east", source = true },
-        { name = "quarry", x = 16,  y = 64, z = -24, facing = "west", target = 4000 },
-        { name = "farm",   x = -10, y = 64, z = 8,   facing = "east", target = 2000 },
+        -- both chests are read from their west side: stand west, face east
+        { name = "fuel-1", x = -227, y = 71, z = -56, facing = "east", source = true },
+        { name = "fuel-2", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
     },
     fuel_item   = "minecraft:coal", -- the fuel the ferry carries; any fuel item is taken
     fuel_target = 2000,   -- top the ferry's own tank up to this at the source
@@ -143,16 +143,20 @@ reported and left for the next lap rather than drifted past.
 One line is printed for every stop, each lap:
 
 ```
-lap 1: depot (source): 0 fuel, loaded 192, tank +1920
-lap 1: quarry: 1600 -> 4000 fuel, 50 items (target 4000, +30)
-lap 1: farm: 0 -> 2000 fuel, 25 items (target 2000, +25)
+lap 1: fuel-1 (source): 0 fuel, loaded 192, tank +1920
+lap 1: fuel-2: 1600 -> 4000 fuel, 50 items (target 4000, +30)
 ```
 
 `X -> Y fuel` is the chest's level before and after, in fuel units, and `+N` is how
 many items went in. The ferry is not a fighter: it refuels itself out of its own
-cargo, so it keeps enough to get home. On the base it answers `stop`/`status`/
-`goto`/`sethome`/`drop`/`refuel`/`clearmap`, plus two of its own: `run` starts a lap
-now, and `levels` prints the levels it has recorded.
+cargo, so it keeps enough to get home.
+
+Every stop is pinged to the base as a `fuel` event as it is read or restocked, and
+one more a lap carries every stop's level, so the base event log reads as a fuel
+report and the speakers chime. From the base, `fuel [id]` sends the ferry on a lap
+now and `levels [id]` asks for the levels it has recorded; it also answers `stop`/
+`status`/`goto`/`sethome`/`drop`/`refuel`/`clearmap`, plus its own `run` and
+`levels`.
 
 
 ## The shared library
@@ -605,6 +609,8 @@ sethome [id]             make the turtle's current position its home
 drop [id]                go home and empty loot into the chest in front
 refuel [id]              go home and refuel from the chest/inventory
 clearmap [id]            forget remembered obstacles
+fuel [id]                send the fuel ferry on a lap now
+levels [id]              ask the fuel ferry for the levels it recorded
 scan                     broadcast a discovery/link request
 relay <side> on|off|status
 report                   print a fleet report

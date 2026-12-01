@@ -28,16 +28,21 @@
 -- the fuel chest on the side it is facing.
 
 local CFG = {
-    -- The stops, visited in this order. The turtle starts on the FIRST one, facing
-    -- `facing` with the fuel chest in front of it. `source = true` is where the fuel
-    -- comes from: the turtle loads up there and refuels itself. `target = N` is a
-    -- stop to restock, in fuel units (the same scale turtle.getFuelLevel() uses). A
-    -- stop with neither is read and recorded only. `facing` is the side the chest is
-    -- on once the turtle is standing on that stop.
+    -- The stops, visited in this order. `x`, `y`, `z` are the cell the turtle
+    -- STANDS on, and `facing` is the way it turns to reach the chest. Both fuel
+    -- chests here are read from their WEST side, so the turtle stands on the block
+    -- west of each and faces east at the chest.
+    --
+    -- The turtle starts on the FIRST stop's cell, facing `facing` with the chest in
+    -- front of it. `source = true` is where the fuel comes from: the turtle loads up
+    -- there and refuels itself. `target = N` is a stop to keep topped up, in fuel
+    -- units (the same scale turtle.getFuelLevel() uses). A stop with neither is read
+    -- and recorded only.
     stations = {
-        { name = "depot",  x = 0,   y = 64, z = 0,   facing = "east", source = true },
-        { name = "quarry", x = 16,  y = 64, z = -24, facing = "west", target = 4000 },
-        { name = "farm",   x = -10, y = 64, z = 8,   facing = "east", target = 2000 },
+        -- the chest at -226,71,-56, read from its west side; the ferry loads here
+        { name = "fuel-1", x = -227, y = 71, z = -56, facing = "east", source = true },
+        -- the chest at -233,70,-37, read from its west side; kept topped up
+        { name = "fuel-2", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
     },
 
     fuel_item   = "minecraft:coal", -- the fuel the ferry is expected to carry and
@@ -533,10 +538,20 @@ local function lap()
         else
             local line = do_stop(st)
             note(("lap %d: %s"):format(lap_no, line))
+            link.event("fuel", line)          -- ping the base with this stop's level
             lines[#lines + 1] = line
         end
         save_levels()
     end
+
+    -- one event a lap with every stop's resulting level, so the base log reads as a
+    -- fuel report rather than a stream of one-liners
+    local parts = {}
+    for _, st in ipairs(STATIONS) do
+        local l = levels[st.name]
+        parts[#parts + 1] = ("%s %s"):format(st.name, l and fmt(l.fuel) or "?")
+    end
+    link.event("fuel", ("lap %d: %s"):format(lap_no, table.concat(parts, ", ")))
 
     return lines
 end
@@ -553,7 +568,7 @@ local function main()
     }
     if not ok then fail(why) end
 
-    -- the stops are named waypoints too, so the base can `goto depot` and the map
+    -- the stops are named waypoints too, so the base can `goto fuel-1` and the map
     -- knows where they are
     local wp = {}
     for _, st in ipairs(STATIONS) do
