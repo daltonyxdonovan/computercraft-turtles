@@ -29,9 +29,14 @@
 local CFG = {
     -- The stops, visited in this order. A stop is either the ferry's own home (set
     -- `home = true` and give no coordinates: it is wherever the turtle is parked) or
-    -- a chest to stock, given as the cell the turtle STANDS on plus the way it turns
-    -- to reach the chest. Both chests below are read from their WEST side, so the
-    -- turtle stands on the block west of each and faces east at it.
+    -- a chest to stock. Give a chest the cell the turtle STANDS on, and the way it
+    -- turns to reach the chest. Both chests below are read from their WEST side, so
+    -- the turtle stands on the block west of each and faces east at it.
+    --
+    -- The cell can be absolute world coordinates (x, y, z - the numbers F3 shows) or
+    -- relative to home (dx, dy, dz). Prefer dx/dy/dz if the GPS tower is not exact:
+    -- home and the stop are then measured in the same frame and the error cancels,
+    -- which is the same reason nav tolerates a constant GPS offset.
     --
     -- `source = true` marks the ferry's own fuel: it loads up there and refuels
     -- itself. `target = N` is a chest to keep topped up, in fuel units (the same
@@ -415,10 +420,20 @@ do
         }
         if st.home then
             entry.home = true             -- the cell the turtle is parked on
+        elseif st.dx ~= nil or st.dy ~= nil or st.dz ~= nil then
+            -- relative to home. Immune to a constant GPS offset, because home and
+            -- the stop are then measured in the same (shifted) frame, so the shift
+            -- cancels in the difference.
+            local dx, dy, dz = tonumber(st.dx), tonumber(st.dy), tonumber(st.dz)
+            if not (dx and dy and dz) then
+                fail(("station %d (%s) needs all of dx, dy and dz")
+                    :format(i, tostring(st.name or "?")))
+            end
+            entry.dx, entry.dy, entry.dz = math.floor(dx), math.floor(dy), math.floor(dz)
         else
             local x, y, z = tonumber(st.x), tonumber(st.y), tonumber(st.z)
             if not (x and y and z) then
-                fail(("station %d (%s) needs x, y and z, or home = true")
+                fail(("station %d (%s) needs x,y,z, or dx,dy,dz, or home = true")
                     :format(i, tostring(st.name or "?")))
             end
             entry.x, entry.y, entry.z = math.floor(x), math.floor(y), math.floor(z)
@@ -476,10 +491,15 @@ link.on("sethome", function()
 end)
 
 -- ---- one stop ---------------------------------------------------------------
--- the cell a stop is visited on: a fixed one, or home (wherever the turtle is
--- parked, which it took from GPS when it started)
+-- the cell a stop is visited on: a fixed one, one offset from home, or home
+-- itself (wherever the turtle is parked, which it took from GPS when it started)
 local function station_cell(st)
     if st.home then return nav.home() end
+    if st.dx then
+        local h = nav.home()
+        if not h then return nil end
+        return { x = h.x + st.dx, y = h.y + st.dy, z = h.z + st.dz }
+    end
     return { x = st.x, y = st.y, z = st.z }
 end
 
@@ -600,7 +620,10 @@ local function main()
     -- knows where they are
     local wp = {}
     for _, st in ipairs(STATIONS) do
-        if not st.home then wp[st.name] = { x = st.x, y = st.y, z = st.z } end
+        if not st.home then
+            local cell = station_cell(st)
+            if cell then wp[st.name] = { x = cell.x, y = cell.y, z = cell.z } end
+        end
     end
     nav.set_waypoints(wp)
 

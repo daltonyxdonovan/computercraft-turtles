@@ -112,12 +112,13 @@ sync fueler
 fueler
 ```
 
-A stop to stock is given as the cell the turtle **stands on** - world coordinates,
-the numbers F3 shows, and the ones the base reports for a turtle. `home` has no
-coordinates: it is the cell the turtle is parked on. `facing` is the side the chest
-is on once the turtle is standing there, and `target` is in fuel units, the same
-scale `turtle.getFuelLevel()` uses, so `4000` is fifty coal. Tuning is at the top of
-the file:
+A stop to stock is given as the cell the turtle **stands on** and the way it turns
+to face the chest. That cell is either **absolute** world coordinates (`x, y, z` -
+the numbers F3 shows, and the ones the base reports for a turtle), or **relative to
+home** (`dx, dy, dz`). `home` has no coordinates: it is the cell the turtle is
+parked on. `facing` is the side the chest is on once the turtle is standing there,
+and `target` is in fuel units, the same scale `turtle.getFuelLevel()` uses, so
+`4000` is fifty coal. Tuning is at the top of the file:
 
 ```lua
 local CFG = {
@@ -128,6 +129,9 @@ local CFG = {
         -- the chests to keep stocked, read from their west side (stand west, face east)
         { name = "chest-a", x = -227, y = 71, z = -56, facing = "east", target = 4000 },
         { name = "chest-b", x = -234, y = 70, z = -37, facing = "east", target = 4000 },
+        -- ... or relative to home, which cancels a constant GPS offset:
+        -- { name = "chest-a", dx = 13, dy = 1, dz = -6, facing = "east", target = 4000 },
+        -- { name = "chest-b", dx = 6,  dy = 0, dz = 13, facing = "east", target = 4000 },
     },
     fuel_item   = "minecraft:coal", -- the fuel the ferry carries; any fuel item is taken
     fuel_target = 2000,   -- top the ferry's own tank up to this at the source
@@ -153,6 +157,16 @@ home -240,70,-50 facing east, tank 100
 
 `d x,y,z` is the stop relative to the ferry: a large `dy` against the `climb` is
 the fix, otherwise the stop cell is not somewhere the planner can reach.
+
+A GPS tower that is not quite right shows up here as a wrong `home`. GPS reports
+your position in the same coordinate frame you gave the hosts, so if a host's
+coordinates are off - `gps host x y z` must be read off F3 - every fix is shifted,
+which looks exactly like "position is relative to the tower". The ferry is the first
+program that takes absolute coordinates from you; a constant shift cancels for the
+farmer and the miner, which only ever move relative to where they are, so nothing
+noticed. If `home` is not where you parked the turtle (`gps.locate 2` on the turtle
+against F3 confirms it), either fix the hosts, or give the stops as `dx, dy, dz`
+above and the shift cancels.
 
 Add any fuel the chests hold to `CFG.fuel_values` (the classic values are there:
 coal 80, charcoal 80, coal block 800, blaze rod 120, lava bucket 1000), so the
