@@ -36,7 +36,8 @@ local CFG = {
     -- the base link (lib/link.lua) and the position it reports (lib/nav.lua)
     token         = "turtlenet",        -- must match controller.lua
     heartbeat     = 5,                  -- seconds between status reports
-    facing        = nil,                -- force a facing, e.g. "west"; nil = work it out
+    facing        = "north",            -- the field runs north from its first cell; set it, so
+                                        -- a restart does not move the turtle to work it out
     state_file    = "farmer-state.json",
     log_file      = "farmer.log",
 }
@@ -82,6 +83,20 @@ link.on("clearmap", function()
     link.report()
 end)
 
+-- sethome records where the farmer is parked (and facing) as home, so a field it
+-- has been moved onto can be re-pinned, and startup knows where to put it back.
+link.on("sethome", function()
+    local p = nav.pos()
+    if not p then
+        link.event("error", "no position to set home from")
+        return
+    end
+    nav.set_home{ x = p.x, y = p.y, z = p.z, facing = nav.facing() }
+    nav.save_state(true)
+    link.report()
+    link.event("home", "home set to " .. nav.pos_str(nav.home()))
+end)
+
 local function fail(msg)
     link.fatal(msg)                  -- tell the base why, then stop like error(msg, 0)
 end
@@ -113,6 +128,10 @@ local function link_up()
         facing = CFG.facing,
         state_file = CFG.state_file,
         log_file = CFG.log_file,
+        -- keep the recorded home: the farmer is only correct on its field's first
+        -- cell, so the home must not be re-taken from wherever it woke up. startup
+        -- puts it back here before it farms; sethome records a new one.
+        home_on_start = false,
         note = print,                  -- so the turtle's own screen shows what it is doing
     }
     if not ok then

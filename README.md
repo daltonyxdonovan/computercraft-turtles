@@ -23,6 +23,7 @@ sync farmer                -- ./farmer.lua
 sync miner                 -- ./miner.lua
 sync survey                -- ./survey.lua (the recon turtle)
 sync fueler                -- ./fueler.lua (the fuel ferry)
+sync startup               -- ./startup.lua (re-home, then run the program, on boot)
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -49,6 +50,7 @@ terminal it says whether the file was installed, updated or already current.
 | `lib/scan.lua`       | Shared block recording and rendering (`scan`).                  |
 | `survey.lua`         | Recon: flies a rectangle and maps one level of it.              |
 | `fueler.lua`         | The fuel ferry: tops up the fuel chests at its named stops.     |
+| `startup.lua`        | Boot: re-home the turtle, then start its program.               |
 | `navcheck.lua`       | Ask a turtle what is wrong with it, in plain English.           |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
@@ -238,6 +240,32 @@ Every command a turtle hears is written to its log, with its action. A command
 from a computer that is *not* the base - the case that looks exactly like a working
 link, because statuses are broadcast - is logged and counted, and `link.check()`
 reports it, rather than being ignored in silence.
+
+## Starting on boot
+
+When the server empties, every computer is unloaded and its program stops; when the
+chunk loads again the computer reboots and runs `startup`. `startup.lua` walks a
+turtle back to its home cell, faces the way it started, and then hands over to its
+program - so a farmer stopped mid-pass does not wake up in the middle of the field
+and start tilling from the wrong cell:
+
+```lua
+sync lib
+sync farmer
+sync startup
+```
+
+Set `ROLE`, `HOME` and `FACING` at the top of `startup.lua` to the program this
+turtle runs and where it belongs - home on `-225,71,-56` facing north, for this
+farmer. The first time it runs with no home on file it pins that one; after that the
+recorded home is used, so `sethome` on the base can move it. If `startup` cannot get
+a position, or cannot get home, it says so and does **not** start the program: a
+farmer working from the wrong cell would till the wrong ground.
+
+The farmer keeps the home it recorded (`home_on_start = false`) rather than
+re-taking it from wherever it woke up, faces north at its first cell instead of
+working the direction out, and answers `sethome`.
+
 
 ## Farm setup
 
