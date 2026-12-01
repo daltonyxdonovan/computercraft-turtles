@@ -24,6 +24,7 @@ sync miner                 -- ./miner.lua
 sync survey                -- ./survey.lua (the recon turtle)
 sync fueler                -- ./fueler.lua (the fuel ferry)
 sync startup               -- ./startup.lua (re-home, then run the program, on boot)
+sync clearmap              -- ./clearmap.lua (forget the remembered obstacles)
 sync farmer startup        -- the same file, installed as startup so it runs on boot
 sync old/farmer-v1         -- ./farmer-v1.lua
 sync sync                  -- update the updater itself
@@ -51,6 +52,7 @@ terminal it says whether the file was installed, updated or already current.
 | `survey.lua`         | Recon: flies a rectangle and maps one level of it.              |
 | `fueler.lua`         | The fuel ferry: tops up the fuel chests at its named stops.     |
 | `startup.lua`        | Boot: re-home the turtle, then start its program.               |
+| `clearmap.lua`       | Forget a turtle's remembered obstacles, from the turtle.        |
 | `navcheck.lua`       | Ask a turtle what is wrong with it, in plain English.           |
 | `sync`               | Installer/updater: `sync <file> [local name]`.                  |
 | `old/farmer-v1.lua`  | The first version, kept for reference. Has the bugs below.     |
@@ -266,6 +268,34 @@ The farmer keeps the home it recorded (`home_on_start = false`) rather than
 re-taking it from wherever it woke up, faces north at its first cell instead of
 working the direction out, and answers `sethome`.
 
+## Forgetting obstacles
+
+A turtle remembers the solid cells it has bumped into, so `nav` plans around them
+next time. That memory is the one part of a turtle's state that goes stale: the
+world changes, or - as happened here - the cells were recorded while the GPS was
+offset, so they now sit in the wrong place.
+
+The easy way is from the base: `clearmap <id>` clears it on a **running** turtle, in
+memory, so nothing needs restarting. (A farmer that is running is fine - the command
+is handled between its moves.)
+
+On the turtle itself, `clearmap.lua` edits the state files directly, for when you
+are at a shell instead of the base:
+
+```lua
+sync clearmap
+clearmap              -- every *-state.json in this folder
+clearmap farmer       -- just farmer-state.json
+clearmap farmer home  -- ... and forget home too, so it is re-taken where parked
+```
+
+To get to that shell, stop the program first - `stop <id>` on the base makes a
+farmer finish its pass and quit cleanly, or Ctrl+T stops it where it is. Clear the
+map, then start the program again (or reboot). A program that is still running holds
+its own copy of the map and would write it straight back, so clear it while stopped.
+
+If your home also looks wrong after a GPS fix, `clearmap <role> home` drops it too,
+and `startup` re-takes it (or `startup.lua`'s `HOME` seeds it again).
 
 ## Farm setup
 
